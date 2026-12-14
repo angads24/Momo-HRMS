@@ -1,6 +1,6 @@
 import { attendanceClient } from './client';
 
-export type LeaveType = 'CASUAL' | 'SICK' | 'EARNED' | 'COMP_OFF' | 'UNPAID';
+export type LeaveType = string;
 export type LeaveDayType = 'FULL_DAY' | 'FIRST_HALF' | 'SECOND_HALF';
 export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
 
@@ -9,19 +9,42 @@ export interface LeaveBalanceItem {
   displayName: string;
   description?: string | null;
   year: number;
+  leaveYearKey?: string;
+  leaveYearLabel?: string;
+  openingBalance?: number;
   allocatedDays: number;
+  creditedDays?: number;
+  newlyAllocatedDays?: number;
+  carriedForwardDays?: number;
   usedDays: number;
   pendingDays: number;
+  expiredDays?: number;
+  adjustmentDays?: number;
+  reversedDays?: number;
+  closingBalance?: number;
   availableDays: number | null;
+  annualQuotaDays?: number | null;
+  classification?: string;
+  eligibilityDate?: string | null;
   allowHalfDay: boolean;
   minAdvanceNoticeDays: number;
+  minApplicationDays?: number | null;
   maxConsecutiveDays: number | null;
   excludeWeekends: boolean;
   excludeHolidays: boolean;
+  requiresDocument?: boolean;
+  documentRequiredAfterDays?: number | null;
+  allowNegativeBalance?: boolean;
+  isPaid?: boolean;
+  eligible?: boolean;
+  ineligibleReason?: string | null;
+  policyVersion?: number;
 }
 
 export interface CompOffSummary {
   totalEarned: number;
+  usedDays?: number;
+  expiredDays?: number;
   remainingCredits: number;
   pendingLeaveDays: number;
   availableDays: number;
@@ -37,13 +60,16 @@ export interface LeaveDaysBreakdown {
 
 export interface LeaveRequestItem {
   id: string;
+  companyId?: string;
   employeeId: string;
   leaveType: LeaveType;
+  leaveYearKey?: string | null;
   dayType: LeaveDayType;
   startDate: string;
   endDate: string;
   totalDays: number;
   reason: string;
+  attachmentUrl?: string | null;
   targetHrEmail?: string | null;
   status: ApprovalStatus;
   reviewedByName?: string | null;
@@ -55,6 +81,7 @@ export interface LeaveRequestItem {
 
 export interface CompOffGrantRequestItem {
   id: string;
+  companyId?: string;
   employeeId: string;
   workedDate: string;
   daysRequested: number;
@@ -68,6 +95,43 @@ export interface CompOffGrantRequestItem {
   reviewComment?: string | null;
   metadata?: Record<string, any> | null;
   createdAt: string;
+}
+
+export interface LeaveLedgerTransactionItem {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  leaveType: string;
+  leaveYearKey: string;
+  leaveYear: number;
+  periodMonth?: string | null;
+  transactionType: string;
+  days: number;
+  balanceAfter?: number | null;
+  policyVersionNumber?: number | null;
+  classificationAtEvent?: string | null;
+  referenceId?: string | null;
+  description?: string | null;
+  createdAt: string;
+}
+
+export interface YearlySummaryItem {
+  financialYear: string;
+  leaveYearKey: string;
+  leaveType: string;
+  displayName: string;
+  openingBalance: number;
+  monthlyCredits: number;
+  annualAllocation: number | null;
+  totalEarned: number;
+  usedLeaves: number;
+  pendingLeaves: number;
+  carryForward: number;
+  expiredLeaves: number;
+  adjustments: number;
+  reversals: number;
+  closingBalance: number;
+  availableBalance: number | null;
 }
 
 export interface EligibleCompOffDate {
@@ -85,15 +149,72 @@ function unwrap<T>(resData: any): T {
   return resData as T;
 }
 
-export async function getLeaveBalances(employeeId?: string): Promise<{
+export async function getLeaveBalances(
+  employeeId?: string,
+  year?: number,
+): Promise<{
   employeeId: string;
+  companyId?: string;
   year: number;
+  leaveYearKey?: string;
+  leaveYearLabel?: string;
+  leaveYearStartDate?: string;
+  leaveYearEndDate?: string;
+  availableYears?: number[];
+  classification?: string;
+  eligibilityDate?: string | null;
   balances: LeaveBalanceItem[];
   compOffSummary: CompOffSummary;
 }> {
+  const params: Record<string, any> = {};
+  if (employeeId) params.employeeId = employeeId;
+  if (year) params.year = year;
   const { data } = await attendanceClient.get('/leaves/balances', {
-    params: employeeId ? { employeeId } : undefined,
+    params: Object.keys(params).length > 0 ? params : undefined,
   });
+  return unwrap(data);
+}
+
+export async function getYearlyLeaveSummary(
+  employeeId?: string,
+  year?: number,
+): Promise<{
+  employeeId: string;
+  availableYears: number[];
+  summaries: Array<{
+    year: number;
+    leaveYearKey: string;
+    leaveYearLabel: string;
+    leaveYearStartDate: string;
+    leaveYearEndDate: string;
+    classification: string;
+    eligibilityDate?: string | null;
+    items: YearlySummaryItem[];
+  }>;
+}> {
+  const params: Record<string, any> = {};
+  if (employeeId) params.employeeId = employeeId;
+  if (year) params.year = year;
+  const { data } = await attendanceClient.get('/leaves/summary/yearly', {
+    params: Object.keys(params).length > 0 ? params : undefined,
+  });
+  return unwrap(data);
+}
+
+export async function getLeaveHistory(params?: {
+  employeeId?: string;
+  year?: number;
+  leaveYearKey?: string;
+  leaveType?: string;
+  transactionType?: string;
+  status?: string;
+}): Promise<{
+  employeeId: string;
+  transactions: LeaveLedgerTransactionItem[];
+  leaveRequests: LeaveRequestItem[];
+  compOffRequests: CompOffGrantRequestItem[];
+}> {
+  const { data } = await attendanceClient.get('/leaves/history', { params });
   return unwrap(data);
 }
 
@@ -120,6 +241,7 @@ export async function applyLeave(payload: {
   startDate: string;
   endDate: string;
   reason: string;
+  attachmentUrl?: string;
   targetHrEmail?: string;
   employeeId?: string;
   metadata?: Record<string, any>;
@@ -128,8 +250,14 @@ export async function applyLeave(payload: {
   return unwrap(data);
 }
 
-export async function cancelLeave(id: string): Promise<LeaveRequestItem> {
-  const { data } = await attendanceClient.post(`/leaves/${encodeURIComponent(id)}/cancel`);
+export async function cancelLeave(
+  id: string,
+  payload?: { reason?: string; cancelDays?: number },
+): Promise<LeaveRequestItem> {
+  const { data } = await attendanceClient.post(
+    `/leaves/${encodeURIComponent(id)}/cancel`,
+    payload ?? {},
+  );
   return unwrap(data);
 }
 
@@ -199,4 +327,3 @@ export async function reviewCompOffAsHr(
   const { data } = await attendanceClient.post(`/comp-offs/${encodeURIComponent(id)}/review`, payload);
   return unwrap(data);
 }
-

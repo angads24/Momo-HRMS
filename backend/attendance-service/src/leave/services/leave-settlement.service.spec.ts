@@ -5,14 +5,13 @@ import {
   FinancialYearType,
   LeaveDayType,
   LeaveSettlementPolicyType,
-  LeaveType,
   YearEndRunStatus,
   YearEndTransactionType,
 } from '@prisma/client';
 import { LeaveSettlementController } from '../controllers/leave-settlement.controller';
 import { LeaveYearEndScheduler } from '../jobs/leave-year-end.scheduler';
 import { CompOffService } from './comp-off.service';
-import { LeavePolicyService } from './leave-policy.service';
+import { LeavePolicyService, SYSTEM_LEAVE_TYPES as LeaveType } from './leave-policy.service';
 import { LeaveSettlementService } from './leave-settlement.service';
 import { LeaveService } from './leave.service';
 
@@ -43,30 +42,56 @@ function createInMemorySettlementPrisma() {
     $transaction: async (fn: (tx: any) => Promise<any>) => fn(prisma),
     leavePolicy: {
       upsert: async ({ where, create }: any) => {
-        if (!policies.has(where.leaveType)) {
-          policies.set(where.leaveType, { id: nextId('pol'), isActive: true, ...create });
+        const compId = where.companyId_leaveType?.companyId ?? create.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        const k = `${compId}:${lt}`;
+        if (!policies.has(k)) {
+          policies.set(k, { id: nextId('pol'), companyId: compId, isActive: true, ...create });
         }
-        return policies.get(where.leaveType);
+        return policies.get(k);
       },
       findMany: async ({ where }: any = {}) =>
-        Array.from(policies.values()).filter((p) =>
-          where?.isActive !== undefined ? p.isActive === where.isActive : true,
+        Array.from(policies.values()).filter(
+          (p) =>
+            (!where?.companyId || (p.companyId || 'DEFAULT') === where.companyId) &&
+            (where?.isActive !== undefined ? p.isActive === where.isActive : true),
         ),
-      findUnique: async ({ where }: any) => policies.get(where.leaveType) ?? null,
+      findUnique: async ({ where }: any) => {
+        const compId = where.companyId_leaveType?.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        return policies.get(`${compId}:${lt}`) ?? null;
+      },
       update: async ({ where, data }: any) => {
-        const cur = policies.get(where.leaveType);
+        const compId = where.companyId_leaveType?.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        const k = `${compId}:${lt}`;
+        const cur = policies.get(k);
         const updated = { ...cur, ...data };
-        policies.set(where.leaveType, updated);
+        policies.set(k, updated);
         return updated;
       },
+    },
+    leavePolicyVersion: {
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: nextId('pv'), ...data }),
+      updateMany: async () => ({ count: 0 }),
+    },
+    leavePolicyAuditLog: {
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: nextId('pa'), ...data }),
+    },
+    leaveLedgerTransaction: {
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: nextId('ltx'), createdAt: new Date(), ...data }),
     },
     publicHoliday: {
       findMany: async () => Array.from(holidays.values()),
     },
     leaveBalance: {
       upsert: async ({ where, create, update }: any) => {
-        const { employeeId, year, leaveType } = where.employeeId_year_leaveType;
-        const key = `${employeeId}:${year}:${leaveType}`;
+        const ref = where.companyId_employeeId_year_leaveType ?? where.employeeId_year_leaveType;
+        const compId = ref.companyId ?? create.companyId ?? 'DEFAULT';
+        const key = `${compId}:${ref.employeeId}:${ref.year}:${ref.leaveType}`;
         const existing = balances.get(key);
         if (existing) {
           const next = { ...existing };
@@ -76,34 +101,39 @@ function createInMemorySettlementPrisma() {
           balances.set(key, next);
           return next;
         }
-        const created = { id: nextId('bal'), carriedForwardDays: 0, ...create };
+        const created = { id: nextId('bal'), companyId: compId, carriedForwardDays: 0, ...create };
         balances.set(key, created);
         return created;
       },
       create: async ({ data }: any) => {
-        const key = `${data.employeeId}:${data.year}:${data.leaveType}`;
-        const row = { id: nextId('bal'), carriedForwardDays: 0, ...data };
+        const compId = data.companyId ?? 'DEFAULT';
+        const key = `${compId}:${data.employeeId}:${data.year}:${data.leaveType}`;
+        const row = { id: nextId('bal'), companyId: compId, carriedForwardDays: 0, ...data };
         balances.set(key, row);
         return row;
       },
       findMany: async ({ where }: any = {}) =>
         Array.from(balances.values()).filter((b) => {
+          if (where?.companyId && (b.companyId || 'DEFAULT') !== where.companyId) return false;
           if (where?.employeeId && !matchesIn(b.employeeId, where.employeeId)) return false;
           if (where?.year !== undefined && b.year !== where.year) return false;
           return true;
         }),
       findUnique: async ({ where }: any) => {
-        const { employeeId, year, leaveType } = where.employeeId_year_leaveType;
-        return balances.get(`${employeeId}:${year}:${leaveType}`) ?? null;
+        const ref = where.companyId_employeeId_year_leaveType ?? where.employeeId_year_leaveType;
+        const compId = ref.companyId ?? 'DEFAULT';
+        return balances.get(`${compId}:${ref.employeeId}:${ref.year}:${ref.leaveType}`) ?? null;
       },
       update: async ({ where, data }: any) => {
+        const ref = where.companyId_employeeId_year_leaveType ?? where.employeeId_year_leaveType;
         const entry = Array.from(balances.entries()).find(
           ([, v]) =>
             v.id === where.id ||
-            (where.employeeId_year_leaveType &&
-              v.employeeId === where.employeeId_year_leaveType.employeeId &&
-              v.year === where.employeeId_year_leaveType.year &&
-              v.leaveType === where.employeeId_year_leaveType.leaveType),
+            (ref &&
+              (ref.companyId === undefined || (v.companyId || 'DEFAULT') === ref.companyId) &&
+              v.employeeId === ref.employeeId &&
+              v.year === ref.year &&
+              v.leaveType === ref.leaveType),
         );
         if (!entry) throw new Error('Balance not found');
         const [key, cur] = entry;
@@ -899,5 +929,32 @@ describe('LeaveYear & LeaveSettlementService', () => {
     expect(clamped.allocatedDays).toBe(5);
     expect(clamped.carriedForwardDays).toBe(5);
     expect(clamped.newlyAllocatedDays).toBe(0);
+  });
+
+  it('prorates year-end settlement opening allocation from dateOfJoining for mid-year joiners', async () => {
+    const now = new Date('2026-12-31T10:00:00.000Z');
+    await settlementService.upsertConfig(
+      {
+        companyId: 'DEFAULT',
+        financialYearType: FinancialYearType.JANUARY_DECEMBER,
+        referenceYear: 2026,
+        settlementPolicy: LeaveSettlementPolicyType.CARRY_FORWARD,
+      },
+      { userId: 'ADM-1', name: 'Admin' },
+      now,
+    );
+    mockEmployees.push({
+      employeeCode: 'EMP-SEP',
+      fullName: 'September Joiner',
+      employmentStatus: 'ACTIVE',
+      dateOfJoining: '2026-09-10',
+    });
+
+    const preview = await settlementService.previewYearEndSettlement('DEFAULT', now);
+    const sepCasual = preview.items.find(
+      (i) => i.employeeId === 'EMP-SEP' && i.leaveType === LeaveType.CASUAL,
+    )!;
+    expect(sepCasual.openingAllocatedDays).toBe(4);
+    expect(sepCasual.carriedForwardDays).toBe(4);
   });
 });

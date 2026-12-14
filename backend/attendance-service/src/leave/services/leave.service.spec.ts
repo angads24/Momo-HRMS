@@ -1,5 +1,5 @@
-import { ApprovalStatus, LeaveDayType, LeaveType } from '@prisma/client';
-import { LeavePolicyService } from './leave-policy.service';
+import { ApprovalStatus, LeaveDayType } from '@prisma/client';
+import { LeavePolicyService, SYSTEM_LEAVE_TYPES as LeaveType } from './leave-policy.service';
 import { CompOffService } from './comp-off.service';
 import { LeaveService } from './leave.service';
 import { LeaveStatusSyncScheduler } from '../jobs/leave-status-sync.scheduler';
@@ -30,41 +30,87 @@ function createInMemoryLeavePrisma() {
     $transaction: async (fn: (tx: any) => Promise<any>) => fn(prisma),
     leavePolicy: {
       upsert: async ({ where, create }: any) => {
-        if (!policies.has(where.leaveType)) {
-          policies.set(where.leaveType, { id: nextId('pol'), isActive: true, ...create });
+        const compId = where.companyId_leaveType?.companyId ?? create.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        const k = `${compId}:${lt}`;
+        if (!policies.has(k)) {
+          policies.set(k, { id: nextId('pol'), companyId: compId, currentVersion: 1, effectiveFrom: new Date(), isActive: true, ...create });
         }
-        return policies.get(where.leaveType);
+        return policies.get(k);
       },
       findMany: async ({ where }: any = {}) => {
-        return Array.from(policies.values()).filter((p) =>
-          where?.isActive !== undefined ? p.isActive === where.isActive : true,
-        );
+        return Array.from(policies.values()).filter((p) => {
+          if (where?.companyId && (p.companyId || 'DEFAULT') !== where.companyId) return false;
+          if (where?.isActive !== undefined && p.isActive !== where.isActive) return false;
+          return true;
+        });
       },
-      findUnique: async ({ where }: any) => policies.get(where.leaveType) ?? null,
+      findUnique: async ({ where }: any) => {
+        const compId = where.companyId_leaveType?.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        return policies.get(`${compId}:${lt}`) ?? null;
+      },
+      create: async ({ data }: any) => {
+        const compId = data.companyId || 'DEFAULT';
+        const created = { id: nextId('pol'), companyId: compId, currentVersion: 1, effectiveFrom: new Date(), isActive: true, isSystem: false, ...data };
+        policies.set(`${compId}:${created.leaveType}`, created);
+        return created;
+      },
       update: async ({ where, data }: any) => {
-        const cur = policies.get(where.leaveType);
+        const compId = where.companyId_leaveType?.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        const k = `${compId}:${lt}`;
+        const cur = policies.get(k);
         const updated = { ...cur, ...data };
-        policies.set(where.leaveType, updated);
+        policies.set(k, updated);
         return updated;
       },
+      delete: async ({ where }: any) => {
+        const compId = where.companyId_leaveType?.companyId ?? 'DEFAULT';
+        const lt = where.companyId_leaveType?.leaveType ?? where.leaveType;
+        const k = `${compId}:${lt}`;
+        const cur = policies.get(k);
+        policies.delete(k);
+        return cur;
+      },
+    },
+    leavePolicyVersion: {
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: nextId('pv'), ...data }),
+      updateMany: async () => ({ count: 0 }),
+    },
+    leavePolicyAuditLog: {
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: nextId('pa'), ...data }),
+    },
+    leaveLedgerTransaction: {
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: nextId('ltx'), createdAt: new Date(), ...data }),
     },
     publicHoliday: {
       findMany: async ({ where }: any = {}) => {
         return Array.from(holidays.values()).filter((h) => {
+          if (where?.companyId && (h.companyId || 'DEFAULT') !== where.companyId) return false;
           if (where?.date?.gte && h.date < where.date.gte) return false;
           if (where?.date?.lte && h.date > where.date.lte) return false;
           return true;
         });
       },
       upsert: async ({ where, create, update }: any) => {
-        const key = where.date.toISOString().split('T')[0];
+        const compId = where.companyId_date?.companyId ?? create.companyId ?? 'DEFAULT';
+        const dateObj = where.companyId_date?.date ?? where.date;
+        const key = `${compId}:${dateObj.toISOString().split('T')[0]}`;
         const existing = holidays.get(key);
-        const val = existing ? { ...existing, ...update } : { id: nextId('hol'), ...create };
+        const val = existing ? { ...existing, ...update } : { id: nextId('hol'), companyId: compId, ...create };
         holidays.set(key, val);
         return val;
       },
       findUnique: async ({ where }: any) =>
         Array.from(holidays.values()).find((h) => h.id === where.id) ?? null,
+      findFirst: async ({ where }: any) =>
+        Array.from(holidays.values()).find(
+          (h) => h.id === where.id && (!where.companyId || (h.companyId || 'DEFAULT') === where.companyId),
+        ) ?? null,
       delete: async ({ where }: any) => {
         for (const [k, v] of holidays.entries()) {
           if (v.id === where.id) holidays.delete(k);
@@ -73,8 +119,10 @@ function createInMemoryLeavePrisma() {
     },
     leaveBalance: {
       upsert: async ({ where, create, update }: any) => {
-        const { employeeId, year, leaveType } = where.employeeId_year_leaveType;
-        const key = `${employeeId}:${year}:${leaveType}`;
+        const ref = where.companyId_employeeId_year_leaveType ?? where.employeeId_year_leaveType;
+        const compId = ref.companyId ?? create.companyId ?? 'DEFAULT';
+        const { employeeId, year, leaveType } = ref;
+        const key = `${compId}:${employeeId}:${year}:${leaveType}`;
         const existing = balances.get(key);
         if (existing) {
           const next = { ...existing };
@@ -83,36 +131,44 @@ function createInMemoryLeavePrisma() {
           } else if (update?.allocatedDays !== undefined) {
             next.allocatedDays = update.allocatedDays;
           }
-          if (update?.carriedForwardDays !== undefined) {
-            next.carriedForwardDays = update.carriedForwardDays;
+          if (update?.creditedDays?.increment !== undefined) {
+            next.creditedDays = (next.creditedDays ?? 0) + update.creditedDays.increment;
+          } else if (update?.creditedDays !== undefined) {
+            next.creditedDays = update.creditedDays;
           }
-          if (update?.newlyAllocatedDays !== undefined) {
-            next.newlyAllocatedDays = update.newlyAllocatedDays;
-          }
+          if (update?.carriedForwardDays !== undefined) next.carriedForwardDays = update.carriedForwardDays;
+          if (update?.newlyAllocatedDays !== undefined) next.newlyAllocatedDays = update.newlyAllocatedDays;
+          if (update?.adjustmentDays !== undefined) next.adjustmentDays = update.adjustmentDays;
           balances.set(key, next);
           return next;
         }
-        const created = { id: nextId('bal'), ...create };
+        const created = { id: nextId('bal'), companyId: compId, openingBalance: 0, creditedDays: 0, carriedForwardDays: 0, adjustmentDays: 0, reversedDays: 0, expiredDays: 0, ...create };
         balances.set(key, created);
         return created;
       },
       findMany: async ({ where }: any) => {
         return Array.from(balances.values()).filter(
-          (b) => matchesIn(b.employeeId, where.employeeId) && b.year === where.year,
+          (b) =>
+            (!where?.companyId || (b.companyId || 'DEFAULT') === where.companyId) &&
+            matchesIn(b.employeeId, where.employeeId) &&
+            (where?.year === undefined || b.year === where.year),
         );
       },
       findUnique: async ({ where }: any) => {
-        const { employeeId, year, leaveType } = where.employeeId_year_leaveType;
-        return balances.get(`${employeeId}:${year}:${leaveType}`) ?? null;
+        const ref = where.companyId_employeeId_year_leaveType ?? where.employeeId_year_leaveType;
+        const compId = ref.companyId ?? 'DEFAULT';
+        return balances.get(`${compId}:${ref.employeeId}:${ref.year}:${ref.leaveType}`) ?? null;
       },
       update: async ({ where, data }: any) => {
+        const ref = where.companyId_employeeId_year_leaveType ?? where.employeeId_year_leaveType;
         const entry = Array.from(balances.entries()).find(
           ([, v]) =>
             v.id === where.id ||
-            (where.employeeId_year_leaveType &&
-              v.employeeId === where.employeeId_year_leaveType.employeeId &&
-              v.year === where.employeeId_year_leaveType.year &&
-              v.leaveType === where.employeeId_year_leaveType.leaveType),
+            (ref &&
+              (ref.companyId === undefined || (v.companyId || 'DEFAULT') === ref.companyId) &&
+              v.employeeId === ref.employeeId &&
+              v.year === ref.year &&
+              v.leaveType === ref.leaveType),
         );
         if (!entry) throw new Error('Balance not found');
         const [key, cur] = entry;
@@ -123,14 +179,33 @@ function createInMemoryLeavePrisma() {
           next.pendingDays = data.pendingDays;
         }
         if (data.usedDays !== undefined) next.usedDays = data.usedDays;
+        if (data.reversedDays !== undefined) next.reversedDays = data.reversedDays;
+        if (data.allocatedDays !== undefined) next.allocatedDays = data.allocatedDays;
+        if (data.creditedDays !== undefined) next.creditedDays = data.creditedDays;
         balances.set(key, next);
         return next;
+      },
+      deleteMany: async ({ where }: any = {}) => {
+        let count = 0;
+        for (const [k, v] of balances.entries()) {
+          if (
+            (where?.companyId === undefined || (v.companyId || 'DEFAULT') === where.companyId) &&
+            (where?.leaveType === undefined || v.leaveType === where.leaveType) &&
+            (where?.usedDays === undefined || v.usedDays === where.usedDays) &&
+            (where?.pendingDays === undefined || v.pendingDays === where.pendingDays)
+          ) {
+            balances.delete(k);
+            count += 1;
+          }
+        }
+        return { count };
       },
     },
     leaveRequest: {
       count: async ({ where }: any = {}) => {
         if (!where) return leaves.size;
         return Array.from(leaves.values()).filter((l) => {
+          if (where.leaveType && l.leaveType !== where.leaveType) return false;
           if (where.employeeId?.notIn && where.employeeId.notIn.includes(l.employeeId)) return false;
           if (where.status && l.status !== where.status) return false;
           if (where.startDate?.lte && l.startDate > where.startDate.lte) return false;
@@ -662,5 +737,322 @@ describe('Leave & CompOff Services', () => {
       recipientType: 'HR',
       normalizedEmail: 'hr@company.com',
     });
+  });
+
+  it('allows Admin to create, apply, and delete custom dynamic leave policies while protecting system/in-use policies', async () => {
+    const controller = new LeaveController(leaveService, policyService);
+    const empAuth = { employeeId: 'EMP-1', userId: 'u-emp', roles: ['EMPLOYEE'], isDevAuth: false };
+    const adminAuth = { employeeId: 'ADM-1', userId: 'u-adm', roles: ['SUPER_ADMIN'], isDevAuth: false };
+
+    await expect(
+      controller.createPolicy(empAuth, { displayName: 'Maternity Leave', annualQuotaDays: 90 }),
+    ).rejects.toThrow(/Only Administrators/);
+
+    const maternity = await controller.createPolicy(adminAuth, {
+      displayName: 'Maternity Leave',
+      annualQuotaDays: 90,
+      allowHalfDay: false,
+      excludeWeekends: false,
+      excludeHolidays: false,
+    });
+    expect(maternity.leaveType).toBe('MATERNITY_LEAVE');
+    expect(maternity.annualQuotaDays).toBe(90);
+
+    await expect(
+      controller.createPolicy(adminAuth, { leaveType: 'MATERNITY_LEAVE', displayName: 'Duplicate' }),
+    ).rejects.toThrow(/already exists/i);
+
+    const bereavement = await controller.createPolicy(adminAuth, {
+      leaveType: 'BEREAVEMENT',
+      displayName: 'Bereavement Leave',
+      annualQuotaDays: null,
+    });
+    expect(bereavement.annualQuotaDays).toBeNull();
+
+    // Employee sees both dynamic policies in balances and can apply for both
+    const bal = await leaveService.getBalances('EMP-50');
+    const matBal = bal.balances.find((b) => b.leaveType === 'MATERNITY_LEAVE')!;
+    const berBal = bal.balances.find((b) => b.leaveType === 'BEREAVEMENT')!;
+    expect(matBal.availableDays).toBe(90);
+    expect(berBal.availableDays).toBeNull();
+
+    const matReq = await leaveService.applyLeave('EMP-50', {
+      leaveType: 'MATERNITY_LEAVE',
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-12-15',
+      endDate: '2026-12-17',
+      reason: 'Maternity leave test',
+    });
+    expect(matReq.totalDays).toBe(3);
+
+    const berReq = await leaveService.applyLeave('EMP-50', {
+      leaveType: 'BEREAVEMENT',
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-12-21',
+      endDate: '2026-12-22',
+      reason: 'Family bereavement',
+    });
+    expect(berReq.totalDays).toBe(2);
+
+    // Cannot delete policy with existing requests or system policy
+    await expect(controller.deletePolicy(adminAuth, 'MATERNITY_LEAVE')).rejects.toThrow(
+      /existing leave request/i,
+    );
+    await expect(controller.deletePolicy(adminAuth, 'UNPAID')).rejects.toThrow(/system policy/i);
+
+    // Unused custom policy can be deleted cleanly
+    const study = await controller.createPolicy(adminAuth, {
+      leaveType: 'STUDY',
+      displayName: 'Study Leave',
+      annualQuotaDays: 5,
+    });
+    expect(study.leaveType).toBe('STUDY');
+    const delRes = await controller.deletePolicy(adminAuth, 'STUDY');
+    expect(delRes).toEqual({ success: true });
+    const afterPolicies = await policyService.getPolicies(true);
+    expect(afterPolicies.some((p) => p.leaveType === 'STUDY')).toBe(false);
+  });
+
+  it('classifies DOJ <= 6m as new joiner (fixed 1/mo or system policy rate with carryover) and > 6m as old employee normal system while showing yearly UI balances', async () => {
+    let mockToday = '2026-09-15';
+    let mockMonthlyAccrual = true;
+    let mockProbationMonths = 6;
+    let mockMaxPerMonth: number | null = null;
+    const joinDates: Record<string, string> = {
+      'EMP-SEP': '2026-09-05',
+      'EMP-LATE': '2026-09-20',
+      'EMP-JAN': '2026-01-10',
+      'EMP-OLD': '2025-03-01',
+    };
+
+    const provider: any = {
+      resolveEmployeeIdentifiers: async (id: string) => [id],
+      getEmployeeContactInfo: async (id: string) => ({
+        employeeCode: id,
+        fullName: id,
+        email: `${id.toLowerCase()}@company.com`,
+        dateOfJoining: joinDates[id] ?? null,
+      }),
+      setEmployeeLeaveStatus: async () => true,
+    };
+
+    const settlementStub: any = {
+      getCurrentActiveLeaveYear: async () => 2026,
+      resolveLeaveYearForDate: async (d: Date) => d.getUTCFullYear(),
+      getCompanyConfig: async () => ({
+        companyId: 'DEFAULT',
+        currentLeaveYear: 2026,
+        currentLeaveYearLabel: '2026',
+        nextLeaveYear: 2027,
+        nextLeaveYearLabel: '2027',
+        startMonth: 1,
+        startDay: 1,
+        endMonth: 12,
+        endDay: 31,
+        leaveYearStartDate: '2026-01-01',
+        leaveYearEndDate: '2026-12-31',
+        nextLeaveYearStartDate: '2027-01-01',
+        nextLeaveYearEndDate: '2027-12-31',
+        todayInCompanyTimezone: mockToday,
+        monthlyAccrualEnabled: mockMonthlyAccrual,
+        newJoinerProbationMonths: mockProbationMonths,
+        newJoinerMaxPerMonth: mockMaxPerMonth,
+      }),
+    };
+
+    const notifStub: any = { sendNotification: async () => {} };
+    const mLeave = new LeaveService(
+      store.prisma,
+      policyService,
+      compOffService,
+      provider,
+      notifStub,
+      settlementStub,
+    );
+
+    // 0. Exact 6-month tenure boundary check (DOJ to today)
+    expect(policyService.evaluateNewJoinerStatus('2026-06-10', '2026-12-11', 6).isNewJoiner).toBe(false);
+    expect(policyService.evaluateNewJoinerStatus('2026-06-11', '2026-12-11', 6).isNewJoiner).toBe(false);
+    expect(policyService.evaluateNewJoinerStatus('2026-07-01', '2026-12-11', 6).isNewJoiner).toBe(true);
+
+    // 1. New Joiner (EMP-SEP joined Sep 5) sees DOJ-to-FY-End yearly total (Sep..Dec = 4d) + FY label,
+    // while backend creditedDays tracks actual earned-to-date (1d in Sep)
+    const sepBal = await mLeave.getBalances('EMP-SEP');
+    expect(sepBal.leaveYearLabel).toBe('2026');
+    const sepCasual = sepBal.balances.find((b) => b.leaveType === LeaveType.CASUAL)!;
+    expect(sepCasual.allocatedDays).toBe(4);
+    expect(sepCasual.availableDays).toBe(4);
+    expect(sepCasual.creditedDays).toBe(1);
+
+    // Joined after 15th (Sep 20) -> annual DOJ-to-FY-End is 3d (Oct..Dec), but earned on Sep 21 is 0d
+    mockToday = '2026-09-21';
+    const lateBal = await mLeave.getBalances('EMP-LATE');
+    const lateCasual = lateBal.balances.find((b) => b.leaveType === LeaveType.CASUAL)!;
+    expect(lateCasual.allocatedDays).toBe(3);
+    expect(lateCasual.creditedDays).toBe(0);
+    await expect(
+      mLeave.applyLeave('EMP-LATE', {
+        leaveType: LeaveType.CASUAL,
+        dayType: LeaveDayType.FULL_DAY,
+        startDate: '2026-09-21',
+        endDate: '2026-09-21',
+        reason: 'Joined after 15th in Sep',
+      }),
+    ).rejects.toThrow(/Insufficient Casual Leave balance \(NEW_JOINER\)/i);
+
+    mockToday = '2026-09-15';
+
+    // EMP-SEP (New Joiner, System Leave mode: maxPerMonth = null) cannot take 2d in Sep (1 accrued)
+    await expect(
+      mLeave.applyLeave('EMP-SEP', {
+        leaveType: LeaveType.CASUAL,
+        dayType: LeaveDayType.FULL_DAY,
+        startDate: '2026-09-16',
+        endDate: '2026-09-17',
+        reason: 'Two days in Sep',
+      }),
+    ).rejects.toThrow(/Insufficient Casual Leave balance \(NEW_JOINER\)/i);
+
+    // Skips Sep -> in Oct unused Sep 1 + Oct 1 = 2 accrued leaves can be applied
+    mockToday = '2026-10-10';
+    const octReq = await mLeave.applyLeave('EMP-SEP', {
+      leaveType: LeaveType.CASUAL,
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-10-12',
+      endDate: '2026-10-13',
+      reason: 'Two days in Oct using carried Sep + Oct',
+    });
+    expect(octReq.totalDays).toBe(2);
+
+    // DOJ-to-FY-End total 4d minus 2d pending = 2d remaining on yearly card (while 2d earned is used up)
+    const octBal = await mLeave.getBalances('EMP-SEP');
+    const octCasual = octBal.balances.find((b) => b.leaveType === LeaveType.CASUAL)!;
+    expect(octCasual.availableDays).toBe(2);
+    expect(octCasual.creditedDays).toBe(2);
+
+    // 2. Fixed 1/month new-joiner mode on a 24d/year custom policy (normal policy rate 2/month capped to 1/month)
+    await policyService.createPolicy({
+      leaveType: 'SPECIAL_24',
+      displayName: 'Special 24 Leave',
+      annualQuotaDays: 24,
+      excludeWeekends: false,
+      excludeHolidays: false,
+    });
+    mockProbationMonths = 6;
+    mockMaxPerMonth = 1;
+
+    // EMP-JAN joined 2026-01-10: on 2026-02-10 shows DOJ-to-FY-End total (18d: 6*1 + 6*2) & creditedDays 2d (1/mo * 2m)
+    mockToday = '2026-02-10';
+    const febBal = await mLeave.getBalances('EMP-JAN');
+    const febSpecial = febBal.balances.find((b) => b.leaveType === 'SPECIAL_24')!;
+    expect(febSpecial.allocatedDays).toBe(18);
+    expect(febSpecial.availableDays).toBe(18);
+    expect(febSpecial.creditedDays).toBe(2);
+    expect(febSpecial.annualQuotaDays).toBe(24);
+
+    // Asking 3 days in Feb fails (capped at 1/mo * 2 elapsed months = 2d accrued, NOT 4d)
+    await expect(
+      mLeave.applyLeave('EMP-JAN', {
+        leaveType: 'SPECIAL_24',
+        dayType: LeaveDayType.FULL_DAY,
+        startDate: '2026-02-11',
+        endDate: '2026-02-13',
+        reason: 'Three days exceeds fixed 1/month accrual',
+      }),
+    ).rejects.toThrow(/Insufficient Special 24 Leave balance \(NEW_JOINER\).*Available: 2 day/i);
+
+    // Asking 2 days in Feb using Jan carryover + Feb succeeds
+    const febCarryReq = await mLeave.applyLeave('EMP-JAN', {
+      leaveType: 'SPECIAL_24',
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-02-11',
+      endDate: '2026-02-12',
+      reason: 'Two days using Jan carryover + Feb',
+    });
+    expect(febCarryReq.totalDays).toBe(2);
+
+    // System Leave Policy mode (mockMaxPerMonth = null) accrues 2/month on SPECIAL_24 -> 4d accrued by Feb
+    mockMaxPerMonth = null;
+    const febSysReq = await mLeave.applyLeave('EMP-JAN', {
+      leaveType: 'SPECIAL_24',
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-02-15',
+      endDate: '2026-02-16',
+      reason: 'Remaining 2d under system 2/month rate',
+    });
+    expect(febSysReq.totalDays).toBe(2);
+
+    // 3. Old Employee (> 6 months tenure): normal system — can immediately take multi-day leave in Feb
+    mockMaxPerMonth = 1;
+    mockToday = '2026-02-10';
+    const oldReq = await mLeave.applyLeave('EMP-OLD', {
+      leaveType: LeaveType.CASUAL,
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-02-09',
+      endDate: '2026-02-13',
+      reason: 'Old employee uses 5 days in Feb under normal system',
+    });
+    expect(oldReq.totalDays).toBe(5);
+
+    // 4. EMP-JAN crosses 6 months (today = 2026-07-10) -> transitions to Old Employee (normal system)
+    mockToday = '2026-07-10';
+    const postProbationReq = await mLeave.applyLeave('EMP-JAN', {
+      leaveType: LeaveType.CASUAL,
+      dayType: LeaveDayType.FULL_DAY,
+      startDate: '2026-07-13',
+      endDate: '2026-07-17',
+      reason: 'Old employee after 6 months uses 5 days immediately',
+    });
+    expect(postProbationReq.totalDays).toBe(5);
+
+    // 5. April-March FY: Dec joiner sees 4d (Dec..Mar) on balance card while backend apply is capped to 1d in Dec
+    const aprSettlementStub: any = {
+      ...settlementStub,
+      resolveLeaveYearForDate: async (d: Date) =>
+        d.getUTCMonth() + 1 >= 4 ? d.getUTCFullYear() : d.getUTCFullYear() - 1,
+      getCompanyConfig: async () => ({
+        ...(await settlementStub.getCompanyConfig()),
+        financialYearType: 'APRIL_MARCH',
+        startMonth: 4,
+        startDay: 1,
+        endMonth: 3,
+        endDay: 31,
+        currentLeaveYear: 2026,
+        currentLeaveYearKey: '2026_2026-04-01_2027-03-31',
+        leaveYearStartDate: '2026-04-01',
+        leaveYearEndDate: '2027-03-31',
+        nextLeaveYearStartDate: '2027-04-01',
+        nextLeaveYearEndDate: '2028-03-31',
+        currentLeaveYearLabel: '2026–2027',
+        todayInCompanyTimezone: '2026-12-14',
+        monthlyAccrualEnabled: true,
+        newJoinerProbationMonths: 6,
+        newJoinerMaxPerMonth: 1,
+      }),
+    };
+    joinDates['EMP-DEC'] = '2026-12-10';
+    const aprLeave = new LeaveService(
+      store.prisma,
+      policyService,
+      compOffService,
+      provider,
+      notifStub,
+      aprSettlementStub,
+    );
+    const decAprBal = await aprLeave.getBalances('EMP-DEC');
+    const decAprCasual = decAprBal.balances.find((b) => b.leaveType === LeaveType.CASUAL)!;
+    expect(decAprBal.leaveYearLabel).toBe('2026–2027');
+    expect(decAprCasual.allocatedDays).toBe(4);
+    expect(decAprCasual.availableDays).toBe(4);
+    expect(decAprCasual.creditedDays).toBe(1);
+    await expect(
+      aprLeave.applyLeave('EMP-DEC', {
+        leaveType: LeaveType.CASUAL,
+        dayType: LeaveDayType.FULL_DAY,
+        startDate: '2026-12-15',
+        endDate: '2026-12-16',
+        reason: 'Cannot use future Jan-Mar accrual in Dec',
+      }),
+    ).rejects.toThrow(/Insufficient Casual Leave balance \(NEW_JOINER\).*Available: 1 day/i);
   });
 });

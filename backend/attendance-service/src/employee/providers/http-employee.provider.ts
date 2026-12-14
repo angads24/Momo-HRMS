@@ -75,7 +75,8 @@ export class HttpEmployeeProvider implements EmployeeProvider {
       if (emp?.userId) ids.add(String(emp.userId));
       const result = Array.from(ids);
 
-      const expires = Date.now() + 5 * 60 * 1000;
+      // Keep short burst TTL (5s) so Admin updates to DOJ, status, or company take effect immediately.
+      const expires = Date.now() + 5 * 1000;
       const info: EmployeeContactInfo = {
         id: emp?.id ? String(emp.id) : undefined,
         employeeCode: emp?.employeeCode ? String(emp.employeeCode) : undefined,
@@ -85,7 +86,9 @@ export class HttpEmployeeProvider implements EmployeeProvider {
           ? `${emp?.firstName || ''} ${emp?.lastName || ''}`.trim()
           : undefined,
         departmentName: emp?.department?.name ? String(emp.department.name) : undefined,
+        companyId: emp?.companyId ? String(emp.companyId).trim().toUpperCase() : 'DEFAULT',
         employmentStatus: emp?.employmentStatus ? String(emp.employmentStatus) : undefined,
+        dateOfJoining: emp?.dateOfJoining ? String(emp.dateOfJoining).slice(0, 10) : null,
         roleName: emp?.role?.name ? String(emp.role.name) : undefined,
         officeIds: Array.isArray(emp?.officeIds) ? emp.officeIds.map(String) : undefined,
         managerId: emp?.manager?.employeeCode || emp?.managerId || null,
@@ -207,7 +210,7 @@ export class HttpEmployeeProvider implements EmployeeProvider {
     }
   }
 
-  async listEmployeesForSettlement(): Promise<EmployeeSettlementSummary[]> {
+  async listEmployeesForSettlement(companyId?: string): Promise<EmployeeSettlementSummary[]> {
     const isMock = this.configService.get<string>('EMPLOYEE_USE_MOCK', 'false') === 'true';
     if (isMock) {
       return [];
@@ -245,6 +248,7 @@ export class HttpEmployeeProvider implements EmployeeProvider {
               ? String(e.fullName)
               : undefined,
           email: e.email ? String(e.email) : undefined,
+          companyId: e.companyId ? String(e.companyId).trim().toUpperCase() : 'DEFAULT',
           employmentStatus: e.employmentStatus
             ? String(e.employmentStatus)
             : e.status
@@ -253,7 +257,8 @@ export class HttpEmployeeProvider implements EmployeeProvider {
           dateOfJoining: e.dateOfJoining ? String(e.dateOfJoining) : null,
           deactivatedAt: e.deactivatedAt ? String(e.deactivatedAt) : null,
           officeIds: Array.isArray(e.officeIds) ? e.officeIds.map(String) : undefined,
-        }));
+        }))
+        .filter((e) => !companyId || (e.companyId || 'DEFAULT') === companyId.trim().toUpperCase());
     } catch (error) {
       this.logger.warn(
         `Error fetching employees for settlement from ${this.employeeServiceUrl}: ${(error as Error).message}`,

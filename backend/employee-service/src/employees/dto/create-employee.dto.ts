@@ -157,4 +157,10 @@ export class CreateEmployeeDto {
   @IsOptional()
   @IsString()
   hrWebEmail?: string;
+
+  @ApiPropertyOptional({ description: 'Company / organization identifier', example: 'DEFAULT' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  companyId?: string;
 }

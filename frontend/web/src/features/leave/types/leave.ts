@@ -1,16 +1,28 @@
-export type LeaveType = 'CASUAL' | 'SICK' | 'EARNED' | 'COMP_OFF' | 'UNPAID';
+export type LeaveType = string;
 export type LeaveDayType = 'FULL_DAY' | 'FIRST_HALF' | 'SECOND_HALF';
 export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
 
 export interface LeavePolicy {
   id: string;
+  companyId?: string;
   leaveType: LeaveType;
   displayName: string;
   description?: string | null;
   annualQuotaDays: number | null;
+  newJoinerAnnualQuotaDays?: number | null;
+  newJoinerMonthlyRate?: number | null;
+  oldEmployeeAnnualQuotaDays?: number | null;
+  oldEmployeeMonthlyRate?: number | null;
   allowHalfDay: boolean;
   minAdvanceNoticeDays: number;
+  minApplicationDays?: number | null;
   maxConsecutiveDays: number | null;
+  maxAccumulationDays?: number | null;
+  allowNegativeBalance?: boolean;
+  isPaid?: boolean;
+  applicableCategories?: string[] | null;
+  requiresDocument?: boolean;
+  documentRequiredAfterDays?: number | null;
   excludeWeekends: boolean;
   excludeHolidays: boolean;
   compOffExpiryDays: number | null;
@@ -19,7 +31,72 @@ export interface LeavePolicy {
   allowEncashment?: boolean;
   maxCarryForwardDays?: number | null;
   maxEncashmentDays?: number | null;
+  monthlyAccrualEnabled?: boolean;
+  newJoinerProbationMonths?: number;
+  newJoinerMaxPerMonth?: number | null;
+  effectiveFrom?: string;
+  effectiveTo?: string | null;
+  currentVersion?: number;
+  isSystem?: boolean;
   isActive: boolean;
+}
+
+export interface CompanyLeaveRules {
+  companyId: string;
+  monthlyAccrualEnabled: boolean;
+  newJoinerProbationMonths: number;
+  newJoinerEligibilityUnit?: 'MONTHS' | 'DAYS';
+  newJoinerMaxPerMonth: number | null;
+  newJoinerAccrualFrequency?: 'MONTHLY' | 'YEARLY';
+  newJoinerJoiningMonthEligible?: boolean;
+  newJoinerPartialMonthMode?: 'NONE' | 'PRO_RATA_DAYS' | 'CUTOFF_DAY';
+  newJoinerCutoffDay?: number;
+  newJoinerCreditDay?: number;
+  newJoinerRoundingMode?: 'HALF_DAY' | 'EXACT_2DEC' | 'CEIL_HALF' | 'FLOOR_HALF';
+  oldEmployeeCreditMethod?: 'MONTHLY' | 'YEARLY';
+  oldEmployeeMonthlyAllocation?: number | null;
+  oldEmployeeProrationMode?: 'NONE' | 'PRO_RATA_DAYS' | 'CUTOFF_DAY';
+  oldEmployeeEffectiveDate?: string | null;
+  compOffEnabled?: boolean;
+  compOffMinHoursHalf?: number;
+  compOffMinHoursFull?: number;
+  compOffDefaultExpiryDays?: number | null;
+  mixCompOffWithLeaveBalances?: boolean;
+}
+
+export interface CreateLeavePolicyPayload {
+  companyId?: string;
+  leaveType?: string;
+  displayName: string;
+  description?: string;
+  annualQuotaDays?: number | null;
+  newJoinerAnnualQuotaDays?: number | null;
+  newJoinerMonthlyRate?: number | null;
+  oldEmployeeAnnualQuotaDays?: number | null;
+  oldEmployeeMonthlyRate?: number | null;
+  allowHalfDay?: boolean;
+  minAdvanceNoticeDays?: number;
+  minApplicationDays?: number | null;
+  maxConsecutiveDays?: number | null;
+  maxAccumulationDays?: number | null;
+  allowNegativeBalance?: boolean;
+  isPaid?: boolean;
+  requiresDocument?: boolean;
+  documentRequiredAfterDays?: number | null;
+  excludeWeekends?: boolean;
+  excludeHolidays?: boolean;
+  compOffExpiryDays?: number | null;
+  allowYearEndReset?: boolean;
+  allowCarryForward?: boolean;
+  allowEncashment?: boolean;
+  maxCarryForwardDays?: number | null;
+  maxEncashmentDays?: number | null;
+  monthlyAccrualEnabled?: boolean;
+  newJoinerProbationMonths?: number;
+  newJoinerMaxPerMonth?: number | null;
+  effectiveFrom?: string;
+  changeReason?: string;
+  isActive?: boolean;
 }
 
 export interface LeaveBalanceItem {
@@ -27,12 +104,21 @@ export interface LeaveBalanceItem {
   displayName: string;
   description?: string | null;
   year: number;
+  openingBalance?: number;
   allocatedDays: number;
+  creditedDays?: number;
   newlyAllocatedDays?: number;
   carriedForwardDays?: number;
   usedDays: number;
   pendingDays: number;
+  expiredDays?: number;
+  adjustmentDays?: number;
+  reversedDays?: number;
+  closingBalance?: number;
   availableDays: number | null;
+  annualQuotaDays?: number | null;
+  classification?: string;
+  eligibilityDate?: string | null;
   allowHalfDay: boolean;
   minAdvanceNoticeDays: number;
   maxConsecutiveDays: number | null;
@@ -42,6 +128,8 @@ export interface LeaveBalanceItem {
 
 export interface CompOffSummary {
   totalEarned: number;
+  usedDays?: number;
+  expiredDays?: number;
   remainingCredits: number;
   pendingLeaveDays: number;
   availableDays: number;

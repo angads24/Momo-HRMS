@@ -29,6 +29,7 @@ import {
   getLeaveBalances,
   getMyCompOffs,
   getMyLeaves,
+  getYearlyLeaveSummary,
   LeaveBalanceItem,
   LeaveDaysBreakdown,
   LeaveDayType,
@@ -36,10 +37,13 @@ import {
   LeaveType,
   previewLeaveDays,
   requestCompOffGrant,
+  YearlySummaryItem,
 } from '../api/leaveApi';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { palette } from '../theme/theme';
 import { getErrorMessage } from '../utils/errors';
+
+const DEFAULT_MAX_LEAVE_DAYS = 12;
 
 function formatDateOffset(offsetDays: number): string {
   const d = new Date();
@@ -48,6 +52,14 @@ function formatDateOffset(offsetDays: number): string {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+function countCalendarDaysInclusive(startDateStr: string, endDateStr: string): number {
+  const [sy, sm, sd] = startDateStr.split('-').map(Number);
+  const [ey, em, ed] = endDateStr.split('-').map(Number);
+  const startUtc = Date.UTC(sy, sm - 1, sd);
+  const endUtc = Date.UTC(ey, em - 1, ed);
+  return Math.max(0, Math.floor((endUtc - startUtc) / 86400000) + 1);
 }
 
 export default function LeaveManagementScreen() {
@@ -77,8 +89,14 @@ export default function LeaveManagementScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   // Data state
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [balances, setBalances] = useState<LeaveBalanceItem[]>([]);
   const [compOffSummary, setCompOffSummary] = useState<CompOffSummary | null>(null);
+  const [selectedYear, setSelectedYear] = useState<number | undefined>(undefined);
+  const [availableYears, setAvailableYears] = useState<number[]>([]);
+  const [leaveYearLabel, setLeaveYearLabel] = useState<string>('');
+  const [yearlySummaryItems, setYearlySummaryItems] = useState<YearlySummaryItem[]>([]);
+  const [showYearlyDetails, setShowYearlyDetails] = useState(false);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestItem[]>([]);
   const [compOffRequests, setCompOffRequests] = useState<CompOffGrantRequestItem[]>([]);
   const [eligibleDates, setEligibleDates] = useState<EligibleCompOffDate[]>([]);
@@ -90,6 +108,7 @@ export default function LeaveManagementScreen() {
   const [startDate, setStartDate] = useState(() => formatDateOffset(1));
   const [endDate, setEndDate] = useState(() => formatDateOffset(1));
   const [leaveReason, setLeaveReason] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState('');
   const [targetHrEmail, setTargetHrEmail] = useState('');
   const [preview, setPreview] = useState<LeaveDaysBreakdown | null>(null);
   const [submittingLeave, setSubmittingLeave] = useState(false);
@@ -109,7 +128,11 @@ export default function LeaveManagementScreen() {
   const employeeEmail = employeeProfile?.email || user?.email || '';
 
   const loadAll = useCallback(async () => {
-    if (!employeeId) return;
+    if (!employeeId) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     try {
       const empOfficeIds = [
         ...(employeeProfile?.officeIds || []),
@@ -118,18 +141,38 @@ export default function LeaveManagementScreen() {
         ...(employeeProfile?.primaryOfficeId ? [employeeProfile.primaryOfficeId] : []),
       ].filter(Boolean) as string[];
 
-      const [balRes, lvRes, coRes, elRes, hrRes, hierRes] = await Promise.allSettled([
-        getLeaveBalances(employeeId),
+      const [balRes, lvRes, coRes, elRes, hrRes, hierRes, sumRes] = await Promise.allSettled([
+        getLeaveBalances(employeeId, selectedYear),
         getMyLeaves(employeeId),
         getMyCompOffs(employeeId),
         getEligibleCompOffDates(employeeId),
         getHrStaff(empOfficeIds),
         getHierarchyApprovers(employeeId),
+        getYearlyLeaveSummary(employeeId, selectedYear),
       ]);
 
       if (balRes.status === 'fulfilled') {
-        setBalances(balRes.value.balances || []);
+        setLoadError(null);
+        const nextBalances = balRes.value.balances || [];
+        setBalances(nextBalances);
         setCompOffSummary(balRes.value.compOffSummary || null);
+        setAvailableYears(balRes.value.availableYears || []);
+        setLeaveYearLabel(
+          balRes.value.leaveYearLabel || (balRes.value.year ? String(balRes.value.year) : ''),
+        );
+        if (nextBalances.length > 0) {
+          setLeaveType((prev) =>
+            nextBalances.some((b) => b.leaveType === prev) ? prev : nextBalances[0].leaveType,
+          );
+        }
+      } else {
+        setLoadError(getErrorMessage(balRes.reason, 'Unable to load leave policy balances.'));
+      }
+      if (sumRes.status === 'fulfilled') {
+        const matchingSummary =
+          (sumRes.value.summaries || []).find((s) => !selectedYear || s.year === selectedYear) ||
+          sumRes.value.summaries?.[0];
+        setYearlySummaryItems(matchingSummary?.items || []);
       }
       if (lvRes.status === 'fulfilled') setLeaveRequests(lvRes.value || []);
       if (coRes.status === 'fulfilled') setCompOffRequests(coRes.value.requests || []);
@@ -153,24 +196,44 @@ export default function LeaveManagementScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [employeeId]);
+  }, [employeeId, selectedYear]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
+  const selectedBalance = balances.find((b) => b.leaveType === leaveType) ?? null;
+  const availableLimit =
+    selectedBalance &&
+    selectedBalance.availableDays !== null &&
+    !selectedBalance.allowNegativeBalance
+      ? Math.max(0, selectedBalance.availableDays)
+      : null;
+  const maxApplicableDays =
+    availableLimit !== null ? availableLimit : DEFAULT_MAX_LEAVE_DAYS;
+
+  const getLimitExceededMessage = (requestedDays: number): string => {
+    const leaveLabel = selectedBalance?.displayName || leaveType.replace('_', ' ');
+    if (availableLimit !== null && requestedDays > availableLimit) {
+      return `You requested ${requestedDays} day(s), which exceeds your available ${leaveLabel} balance of ${availableLimit} day(s).`;
+    }
+    return `Maximum leave you can apply per request is ${maxApplicableDays} day(s).`;
+  };
+
   // Live day-count preview whenever dates or leaveType change
   useEffect(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    const effectiveEnd = dayType !== 'FULL_DAY' ? startDate : endDate;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveEnd)) {
       setPreview(null);
       return;
     }
-    if (endDate < startDate) {
+    if (effectiveEnd < startDate) {
       setPreview(null);
       return;
     }
+    setPreview(null);
     let active = true;
-    previewLeaveDays({ startDate, endDate, leaveType, dayType })
+    previewLeaveDays({ startDate, endDate: effectiveEnd, leaveType, dayType })
       .then((res) => {
         if (active) setPreview(res);
       })
@@ -197,8 +260,35 @@ export default function LeaveManagementScreen() {
       return;
     }
 
+    if (preview && preview.totalDays > maxApplicableDays) {
+      Alert.alert('Leave Limit Exceeded', getLimitExceededMessage(preview.totalDays));
+      return;
+    }
+
     setSubmittingLeave(true);
     try {
+      let requestedDays = preview?.totalDays;
+      if (requestedDays === undefined) {
+        try {
+          const freshPreview = await previewLeaveDays({
+            startDate,
+            endDate: effectiveEnd,
+            leaveType,
+            dayType,
+          });
+          setPreview(freshPreview);
+          requestedDays = freshPreview.totalDays;
+        } catch {
+          requestedDays =
+            dayType !== 'FULL_DAY' ? 0.5 : countCalendarDaysInclusive(startDate, effectiveEnd);
+        }
+      }
+
+      if (requestedDays > maxApplicableDays) {
+        Alert.alert('Leave Limit Exceeded', getLimitExceededMessage(requestedDays));
+        return;
+      }
+
       await applyLeave({
         employeeId,
         leaveType,
@@ -206,6 +296,7 @@ export default function LeaveManagementScreen() {
         startDate,
         endDate: effectiveEnd,
         reason: leaveReason.trim(),
+        ...(attachmentUrl.trim() ? { attachmentUrl: attachmentUrl.trim() } : {}),
         targetHrEmail,
         metadata: {
           employeeName,
@@ -215,6 +306,7 @@ export default function LeaveManagementScreen() {
         },
       });
       setLeaveReason('');
+      setAttachmentUrl('');
       Alert.alert('Submitted', 'Your leave request has been submitted for approval.');
       setActiveTab('overview');
       await loadAll();
@@ -271,22 +363,43 @@ export default function LeaveManagementScreen() {
     }
   };
 
-  const handleCancelLeave = (id: string) => {
-    Alert.alert('Cancel Leave Request', 'Cancel this pending leave request?', [
+  const handleCancelLeave = (lv: LeaveRequestItem) => {
+    const canPartial = lv.status === 'APPROVED' && Number(lv.totalDays) > 1;
+    const buttons: Array<{ text: string; style?: 'cancel' | 'destructive' | 'default'; onPress?: () => void }> = [
       { text: 'No', style: 'cancel' },
-      {
-        text: 'Yes, Cancel',
-        style: 'destructive',
+    ];
+    if (canPartial) {
+      buttons.push({
+        text: 'Cancel 1 Day Only',
         onPress: async () => {
           try {
-            await cancelLeave(id);
+            await cancelLeave(lv.id, { cancelDays: 1, reason: 'Partial leave cancellation' });
             await loadAll();
           } catch (err) {
-            Alert.alert('Error', getErrorMessage(err, 'Could not cancel request.'));
+            Alert.alert('Error', getErrorMessage(err, 'Could not partially cancel request.'));
           }
         },
+      });
+    }
+    buttons.push({
+      text: 'Yes, Cancel Full',
+      style: 'destructive',
+      onPress: async () => {
+        try {
+          await cancelLeave(lv.id, { reason: 'Cancelled by employee' });
+          await loadAll();
+        } catch (err) {
+          Alert.alert('Error', getErrorMessage(err, 'Could not cancel request.'));
+        }
       },
-    ]);
+    });
+    Alert.alert(
+      'Cancel Leave Request',
+      lv.status === 'APPROVED'
+        ? 'Cancel this approved leave and restore balance?'
+        : 'Cancel this pending leave request?',
+      buttons,
+    );
   };
 
   const handleCancelCompOff = (id: string) => {
@@ -424,72 +537,151 @@ export default function LeaveManagementScreen() {
             <ActivityIndicator size="large" color={palette.primary} style={{ marginTop: 40 }} />
           ) : activeTab === 'overview' ? (
             <>
-              {/* Comp-Off Wallet Highlight */}
-              <Card style={styles.walletCard} mode="contained">
-                <Card.Content
-                  style={[
-                    styles.walletContent,
-                    (isVeryNarrow || fontScale >= 1.25) && styles.walletContentStacked,
-                  ]}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.walletLabel}>COMP-OFF WALLET</Text>
-                    <Text style={[styles.walletNumber, isVeryNarrow && { fontSize: 20 }]}>
-                      {compOffSummary?.availableDays ?? 0} Day(s) Available
-                    </Text>
-                    <Text style={styles.walletSub}>
-                      Earned: {compOffSummary?.totalEarned ?? 0}d • Pending Leave: {compOffSummary?.pendingLeaveDays ?? 0}d
-                    </Text>
-                  </View>
+              {/* Leave Policy Balances Grid (Comp-Off placed last so it sits as the 4th card) */}
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Leave Policy Balances</Text>
+                {leaveYearLabel ? (
                   <TouchableOpacity
-                    style={[
-                      styles.walletBtn,
-                      (isVeryNarrow || fontScale >= 1.25) && styles.walletBtnStacked,
-                    ]}
-                    onPress={() => setActiveTab('compoff')}
+                    style={styles.fyBadge}
+                    onPress={() => {
+                      if (availableYears.length > 1) {
+                        Alert.alert(
+                          'Select Financial Year',
+                          'View balances and yearly summary for:',
+                          availableYears.map((yr) => ({
+                            text: String(yr),
+                            onPress: () => setSelectedYear(yr),
+                          })),
+                        );
+                      } else {
+                        setShowYearlyDetails((prev) => !prev);
+                      }
+                    }}
                   >
-                    <MaterialCommunityIcons name="plus-circle-outline" size={18} color="#FFFFFF" />
-                    <Text style={styles.walletBtnText}>Claim</Text>
+                    <Text style={styles.fyBadgeText}>
+                      FY {leaveYearLabel}
+                      {availableYears.length > 1 ? ' ▾' : ''}
+                    </Text>
                   </TouchableOpacity>
-                </Card.Content>
-              </Card>
-
-              {/* Normal Leave Balances Grid */}
-              <Text style={styles.sectionTitle}>Leave Policy Balances</Text>
-              <View style={styles.balanceGrid}>
-                {balances
-                  .filter((b) => b.leaveType !== 'COMP_OFF')
-                  .map((b) => (
-                    <View
-                      key={b.leaveType}
-                      style={[styles.balanceCard, { width: balanceCardWidth }]}
-                    >
-                      <Text style={styles.balanceType}>{b.displayName}</Text>
-                      <Text style={styles.balanceVal}>
-                        {b.availableDays === null ? '∞' : `${b.availableDays}d`}
-                      </Text>
-                      <Text style={styles.balanceSub}>
-                        {b.availableDays === null
-                          ? `Used: ${b.usedDays}d`
-                          : `Used ${b.usedDays} / ${b.allocatedDays}d`}
-                      </Text>
-                    </View>
-                  ))}
+                ) : null}
               </View>
+              {loadError && balances.length === 0 ? (
+                <Card style={[styles.itemCard, { marginBottom: 14 }]} mode="outlined">
+                  <Card.Content>
+                    <Text style={styles.itemTitle}>Could not load leave balances</Text>
+                    <Text style={[styles.balanceSub, { marginTop: 4 }]}>{loadError}</Text>
+                    <TouchableOpacity
+                      style={[styles.cancelBtn, { backgroundColor: palette.primaryLight }]}
+                      onPress={() => {
+                        setLoading(true);
+                        void loadAll();
+                      }}
+                    >
+                      <Text style={[styles.cancelBtnText, { color: palette.primaryDark }]}>Retry</Text>
+                    </TouchableOpacity>
+                  </Card.Content>
+                </Card>
+              ) : balances.length === 0 ? (
+                <Text style={styles.emptyText}>No active leave policies configured.</Text>
+              ) : (
+                <View style={styles.balanceGrid}>
+                  {[
+                    ...balances.filter((b) => b.leaveType !== 'COMP_OFF'),
+                    ...balances.filter((b) => b.leaveType === 'COMP_OFF'),
+                  ].map((b) => {
+                    const netUsed = Math.max(
+                      0,
+                      Number(((b.usedDays ?? 0) - (b.reversedDays ?? 0)).toFixed(2)),
+                    );
+                    const totalAllocated =
+                      b.leaveType === 'COMP_OFF'
+                        ? compOffSummary?.totalEarned ?? b.allocatedDays ?? 0
+                        : b.allocatedDays ?? b.creditedDays ?? 0;
+                    const extraTags =
+                      b.availableDays !== null
+                        ? [
+                            b.pendingDays ? `Pend ${b.pendingDays}d` : null,
+                            b.carriedForwardDays ? `CF ${b.carriedForwardDays}d` : null,
+                            b.reversedDays ? `Rev ${b.reversedDays}d` : null,
+                            b.expiredDays ? `Exp ${b.expiredDays}d` : null,
+                            b.adjustmentDays ? `Adj ${b.adjustmentDays}d` : null,
+                          ].filter(Boolean)
+                        : [];
 
-              {/* Leave Requests History */}
+                    return (
+                      <View
+                        key={b.leaveType}
+                        style={[styles.balanceCard, { width: balanceCardWidth }]}
+                      >
+                        <Text style={styles.balanceType}>{b.displayName}</Text>
+                        <Text style={styles.balanceVal}>
+                          {b.availableDays === null ? '∞' : `${b.availableDays}d`}
+                        </Text>
+                        <Text style={styles.balanceSub}>
+                          {b.availableDays === null
+                            ? `Used: ${netUsed}d`
+                            : `Used ${netUsed} / ${totalAllocated}d`}
+                        </Text>
+                        {extraTags.length > 0 && (
+                          <Text style={[styles.balanceSub, { marginTop: 2 }]}>
+                            {extraTags.join(' • ')}
+                          </Text>
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              {/* Collapsible Yearly Leave Summary (FY Details) using existing Card pattern */}
+              {yearlySummaryItems.length > 0 && (
+                <View style={{ marginBottom: 14 }}>
+                  <TouchableOpacity
+                    style={styles.sectionHeaderRow}
+                    onPress={() => setShowYearlyDetails((p) => !p)}
+                  >
+                    <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+                      Yearly Summary (FY {leaveYearLabel})
+                    </Text>
+                    <Text style={styles.fyBadgeText}>
+                      {showYearlyDetails ? 'Hide ▲' : 'Details ▼'}
+                    </Text>
+                  </TouchableOpacity>
+                  {showYearlyDetails &&
+                    yearlySummaryItems.map((item) => (
+                      <Card key={item.leaveType} style={styles.itemCard} mode="outlined">
+                        <Card.Content>
+                          <View style={styles.itemHeader}>
+                            <Text style={styles.itemTitle}>{item.displayName}</Text>
+                            <Text style={styles.itemMeta}>
+                              Avail: {item.availableBalance === null ? '∞' : `${item.availableBalance}d`}
+                            </Text>
+                          </View>
+                          <Text style={styles.balanceSub}>
+                            Open {item.openingBalance}d • Credits {item.monthlyCredits}d • Carry {item.carryForward}d • Used {item.usedLeaves}d • Exp {item.expiredLeaves}d • Closing {item.closingBalance}d
+                          </Text>
+                        </Card.Content>
+                      </Card>
+                    ))}
+                </View>
+              )}
+
+              {/* My Leave Requests */}
               <Text style={styles.sectionTitle}>My Leave Requests</Text>
               {leaveRequests.length === 0 ? (
                 <Text style={styles.emptyText}>No leave requests submitted yet.</Text>
               ) : (
                 leaveRequests.map((lv) => {
                   const st = getStatusColors(lv.status);
+                  const lvLabel =
+                    balances.find((b) => b.leaveType === lv.leaveType)?.displayName ||
+                    lv.leaveType.replace(/_/g, ' ');
                   return (
                     <Card key={lv.id} style={styles.itemCard} mode="outlined">
                       <Card.Content>
                         <View style={styles.itemHeader}>
                           <Text style={styles.itemTitle}>
-                            {lv.leaveType.replace('_', '-')} • {lv.totalDays} day(s)
+                            {lvLabel} • {lv.totalDays} day(s)
                           </Text>
                           <View style={[styles.statusBadge, { backgroundColor: st.bg }]}>
                             <Text style={[styles.statusText, { color: st.text }]}>{lv.status}</Text>
@@ -502,12 +694,14 @@ export default function LeaveManagementScreen() {
                         {lv.reviewComment && (
                           <Text style={styles.itemNote}>HR Note: {lv.reviewComment}</Text>
                         )}
-                        {lv.status === 'PENDING' && (
+                        {(lv.status === 'PENDING' || lv.status === 'APPROVED') && (
                           <TouchableOpacity
                             style={styles.cancelBtn}
-                            onPress={() => handleCancelLeave(lv.id)}
+                            onPress={() => handleCancelLeave(lv)}
                           >
-                            <Text style={styles.cancelBtnText}>Cancel Request</Text>
+                            <Text style={styles.cancelBtnText}>
+                              {lv.status === 'APPROVED' ? 'Cancel / Reverse Leave' : 'Cancel Request'}
+                            </Text>
                           </TouchableOpacity>
                         )}
                       </Card.Content>
@@ -572,6 +766,11 @@ export default function LeaveManagementScreen() {
                     );
                   })}
                 </View>
+                <Text style={styles.limitHintText}>
+                  {availableLimit !== null
+                    ? `Max allowed per request: ${maxApplicableDays} working day(s) (Available balance: ${availableLimit}d)`
+                    : `Max allowed per request: ${maxApplicableDays} working day(s)`}
+                </Text>
 
                 <Text style={styles.fieldLabel}>Day Duration</Text>
                 <View style={styles.chipRow}>
@@ -654,12 +853,29 @@ export default function LeaveManagementScreen() {
                 </View>
 
                 {preview && (
-                  <View style={styles.previewBox}>
-                    <MaterialCommunityIcons name="calendar-check" size={18} color={palette.primary} />
-                    <Text style={styles.previewText}>
+                  <View
+                    style={[
+                      styles.previewBox,
+                      preview.totalDays > maxApplicableDays && styles.previewBoxError,
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={preview.totalDays > maxApplicableDays ? 'alert-circle-outline' : 'calendar-check'}
+                      size={18}
+                      color={preview.totalDays > maxApplicableDays ? palette.error : palette.primary}
+                    />
+                    <Text
+                      style={[
+                        styles.previewText,
+                        preview.totalDays > maxApplicableDays && styles.previewTextError,
+                      ]}
+                    >
                       Deducts {preview.totalDays} working day(s)
                       {preview.excludedWeekends > 0 ? ` • ${preview.excludedWeekends} weekend day(s) skipped` : ''}
                       {preview.excludedHolidays > 0 ? ` • ${preview.excludedHolidays} holiday(s) skipped` : ''}
+                      {preview.totalDays > maxApplicableDays
+                        ? ` — Exceeds max limit of ${maxApplicableDays} day(s)`
+                        : ''}
                     </Text>
                   </View>
                 )}
@@ -668,6 +884,19 @@ export default function LeaveManagementScreen() {
                   <MaterialCommunityIcons name="account-check-outline" size={18} color={palette.primaryDark} />
                   <Text style={styles.routingText}>{routingText}</Text>
                 </View>
+
+                {selectedBalance?.requiresDocument && (
+                  <>
+                    <Text style={styles.fieldLabel}>Supporting Document Link / Reference</Text>
+                    <RNTextInput
+                      style={styles.input}
+                      value={attachmentUrl}
+                      onChangeText={setAttachmentUrl}
+                      placeholder="Paste document URL or medical/supporting note reference..."
+                      placeholderTextColor={palette.subtle}
+                    />
+                  </>
+                )}
 
                 <Text style={styles.fieldLabel}>Reason</Text>
                 <RNTextInput
@@ -852,31 +1081,27 @@ const styles = StyleSheet.create({
   tabText: { fontSize: 12, fontWeight: '700', color: palette.muted, textAlign: 'center' },
   tabTextActive: { color: '#FFFFFF' },
   scrollContent: { paddingTop: 16 },
-  walletCard: {
-    backgroundColor: '#1E3A8A',
-    borderRadius: 14,
-    marginBottom: 16,
-  },
-  walletContent: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  walletContentStacked: { flexDirection: 'column', alignItems: 'flex-start' },
-  walletLabel: { fontSize: 11, fontWeight: '700', color: '#93C5FD', letterSpacing: 0.7 },
-  walletNumber: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', marginVertical: 2 },
-  walletSub: { fontSize: 12, color: '#DBEAFE' },
-  walletBtn: {
+  sectionTitle: { fontSize: 15, fontWeight: '800', color: palette.ink, marginBottom: 10 },
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    minHeight: 40,
-    gap: 6,
-    backgroundColor: '#2563EB',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
   },
-  walletBtnStacked: { alignSelf: 'flex-start', marginTop: 4 },
-  walletBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
-  sectionTitle: { fontSize: 15, fontWeight: '800', color: palette.ink, marginBottom: 10 },
+  fyBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: palette.primaryLight,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  fyBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: palette.primaryDark,
+  },
   balanceGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -978,7 +1203,19 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: '#EFF6FF',
   },
+  previewBoxError: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
   previewText: { fontSize: 12, fontWeight: '700', color: palette.primaryDark, flex: 1 },
+  previewTextError: { color: '#991B1B' },
+  limitHintText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: palette.muted,
+    marginTop: 6,
+  },
   routingBox: {
     flexDirection: 'row',
     alignItems: 'center',

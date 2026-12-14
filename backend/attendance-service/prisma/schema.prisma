@@ -212,14 +212,6 @@ model EmployeeAttendanceLock {
 // Leave Management, Leave Policies & Comp-Off Models
 // ---------------------------------------------------------------------------
 
-enum LeaveType {
-  CASUAL
-  SICK
-  EARNED
-  COMP_OFF
-  UNPAID
-}
-
 enum LeaveDayType {
   FULL_DAY
   FIRST_HALF
@@ -233,77 +225,240 @@ enum ApprovalStatus {
   CANCELLED
 }
 
-model LeavePolicy {
-  id                   String    @id @default(uuid())
-  leaveType            LeaveType @unique @map("leave_type")
-  displayName          String    @map("display_name") @db.VarChar(64)
-  description          String?   @db.VarChar(255)
-  annualQuotaDays      Float?    @map("annual_quota_days")
-  allowHalfDay         Boolean   @default(true) @map("allow_half_day")
-  minAdvanceNoticeDays Int       @default(0) @map("min_advance_notice_days")
-  maxConsecutiveDays   Int?      @map("max_consecutive_days")
-  excludeWeekends      Boolean   @default(true) @map("exclude_weekends")
-  excludeHolidays      Boolean   @default(true) @map("exclude_holidays")
-  compOffExpiryDays    Int?      @map("comp_off_expiry_days")
-  allowYearEndReset    Boolean   @default(true) @map("allow_year_end_reset")
-  allowCarryForward    Boolean   @default(true) @map("allow_carry_forward")
-  allowEncashment      Boolean   @default(true) @map("allow_encashment")
-  maxCarryForwardDays  Float?    @map("max_carry_forward_days")
-  maxEncashmentDays    Float?    @map("max_encashment_days")
-  isActive             Boolean   @default(true) @map("is_active")
-  createdAt            DateTime  @default(now()) @map("created_at")
-  updatedAt            DateTime  @updatedAt @map("updated_at")
+enum LeaveEligibilityUnit {
+  MONTHS
+  DAYS
+}
 
+enum AccrualFrequencyType {
+  MONTHLY
+  YEARLY
+}
+
+enum PartialMonthProrationMode {
+  NONE
+  PRO_RATA_DAYS
+  CUTOFF_DAY
+}
+
+enum LeaveRoundingMode {
+  HALF_DAY
+  EXACT_2DEC
+  CEIL_HALF
+  FLOOR_HALF
+}
+
+enum LeaveLedgerTransactionType {
+  OPENING
+  MONTHLY_CREDIT
+  YEARLY_CREDIT
+  LEAVE_APPLICATION
+  APPROVED
+  REJECTED
+  CANCELLED
+  REVERSAL
+  ADMIN_ADJUSTMENT
+  EXPIRED
+  CARRY_FORWARD
+  ENCASHMENT
+}
+
+model LeavePolicy {
+  id                         String               @id @default(uuid())
+  companyId                  String               @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  leaveType                  String               @map("leave_type") @db.VarChar(64)
+  displayName                String               @map("display_name") @db.VarChar(64)
+  description                String?              @db.VarChar(255)
+  annualQuotaDays            Float?               @map("annual_quota_days")
+  newJoinerAnnualQuotaDays   Float?               @map("new_joiner_annual_quota_days")
+  newJoinerMonthlyRate       Float?               @map("new_joiner_monthly_rate")
+  oldEmployeeAnnualQuotaDays Float?               @map("old_employee_annual_quota_days")
+  oldEmployeeMonthlyRate     Float?               @map("old_employee_monthly_rate")
+  allowHalfDay               Boolean              @default(true) @map("allow_half_day")
+  minAdvanceNoticeDays       Int                  @default(0) @map("min_advance_notice_days")
+  minApplicationDays         Float?               @map("min_application_days")
+  maxConsecutiveDays         Int?                 @map("max_consecutive_days")
+  maxAccumulationDays        Float?               @map("max_accumulation_days")
+  allowNegativeBalance       Boolean              @default(false) @map("allow_negative_balance")
+  isPaid                     Boolean              @default(true) @map("is_paid")
+  applicableCategories       Json?                @map("applicable_categories")
+  requiresDocument           Boolean              @default(false) @map("requires_document")
+  documentRequiredAfterDays  Float?               @map("document_required_after_days")
+  excludeWeekends            Boolean              @default(true) @map("exclude_weekends")
+  excludeHolidays            Boolean              @default(true) @map("exclude_holidays")
+  compOffExpiryDays          Int?                 @map("comp_off_expiry_days")
+  allowYearEndReset          Boolean              @default(true) @map("allow_year_end_reset")
+  allowCarryForward          Boolean              @default(true) @map("allow_carry_forward")
+  allowEncashment            Boolean              @default(true) @map("allow_encashment")
+  maxCarryForwardDays        Float?               @map("max_carry_forward_days")
+  maxEncashmentDays          Float?               @map("max_encashment_days")
+  monthlyAccrualEnabled      Boolean              @default(true) @map("monthly_accrual_enabled")
+  newJoinerProbationMonths   Int                  @default(0) @map("new_joiner_probation_months")
+  newJoinerMaxPerMonth       Float?               @map("new_joiner_max_per_month")
+  effectiveFrom              DateTime             @default(now()) @map("effective_from") @db.Date
+  effectiveTo                DateTime?            @map("effective_to") @db.Date
+  currentVersion             Int                  @default(1) @map("current_version")
+  isSystem                   Boolean              @default(false) @map("is_system")
+  isActive                   Boolean              @default(true) @map("is_active")
+  createdAt                  DateTime             @default(now()) @map("created_at")
+  updatedAt                  DateTime             @updatedAt @map("updated_at")
+  versions                   LeavePolicyVersion[]
+
+  @@unique([companyId, leaveType], map: "leave_policies_company_id_leave_type_key")
+  @@index([companyId], map: "leave_policies_company_id_idx")
   @@map("leave_policies")
 }
 
-model LeaveBalance {
-  id                 String    @id @default(uuid())
-  companyId          String    @default("DEFAULT") @map("company_id") @db.VarChar(64)
-  employeeId         String    @map("employee_id") @db.VarChar(64)
-  year               Int
-  leaveType          LeaveType @map("leave_type")
-  allocatedDays      Float     @default(0) @map("allocated_days")
-  newlyAllocatedDays Float?    @map("newly_allocated_days")
-  carriedForwardDays Float     @default(0) @map("carried_forward_days")
-  usedDays           Float     @default(0) @map("used_days")
-  pendingDays        Float     @default(0) @map("pending_days")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+model LeavePolicyVersion {
+  id              String      @id @default(uuid())
+  policyId        String      @map("policy_id")
+  companyId       String      @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  leaveType       String      @map("leave_type") @db.VarChar(64)
+  versionNumber   Int         @map("version_number")
+  effectiveFrom   DateTime    @map("effective_from") @db.Date
+  effectiveTo     DateTime?   @map("effective_to") @db.Date
+  snapshot        Json
+  changedByUserId String?     @map("changed_by_user_id") @db.VarChar(64)
+  changedByName   String?     @map("changed_by_name") @db.VarChar(128)
+  changeReason    String?     @map("change_reason") @db.VarChar(255)
+  createdAt       DateTime    @default(now()) @map("created_at")
+  policy          LeavePolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
 
-  @@unique([employeeId, year, leaveType])
-  @@index([employeeId])
-  @@index([companyId, year])
+  @@unique([policyId, versionNumber], map: "leave_policy_versions_policy_id_version_number_key")
+  @@index([companyId, leaveType, effectiveFrom], map: "leave_policy_versions_company_id_leave_type_effective_from_idx")
+  @@map("leave_policy_versions")
+}
+
+model LeavePolicyAuditLog {
+  id              String   @id @default(uuid())
+  companyId       String   @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  leaveType       String   @map("leave_type") @db.VarChar(64)
+  action          String   @db.VarChar(64)
+  versionNumber   Int?     @map("version_number")
+  previousValue   Json?    @map("previous_value")
+  newValue        Json     @map("new_value")
+  changedByUserId String?  @map("changed_by_user_id") @db.VarChar(64)
+  changedByName   String?  @map("changed_by_name") @db.VarChar(128)
+  reason          String?  @db.VarChar(255)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([companyId, createdAt], map: "leave_policy_audit_logs_company_id_created_at_idx")
+  @@index([companyId, leaveType], map: "leave_policy_audit_logs_company_id_leave_type_idx")
+  @@map("leave_policy_audit_logs")
+}
+
+model LeaveBalance {
+  id                 String   @id @default(uuid())
+  companyId          String   @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  employeeId         String   @map("employee_id") @db.VarChar(64)
+  year               Int
+  leaveYearKey       String?  @map("leave_year_key") @db.VarChar(64)
+  leaveType          String   @map("leave_type") @db.VarChar(64)
+  openingBalance     Float    @default(0) @map("opening_balance")
+  allocatedDays      Float    @default(0) @map("allocated_days")
+  newlyAllocatedDays Float?   @map("newly_allocated_days")
+  creditedDays       Float    @default(0) @map("credited_days")
+  carriedForwardDays Float    @default(0) @map("carried_forward_days")
+  usedDays           Float    @default(0) @map("used_days")
+  pendingDays        Float    @default(0) @map("pending_days")
+  reversedDays       Float    @default(0) @map("reversed_days")
+  adjustmentDays     Float    @default(0) @map("adjustment_days")
+  expiredDays        Float    @default(0) @map("expired_days")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  @@unique([companyId, employeeId, year, leaveType], map: "leave_balances_company_id_employee_id_year_leave_type_key")
+  @@index([employeeId], map: "leave_balances_employee_id_idx")
+  @@index([companyId, year], map: "leave_balances_company_id_year_idx")
+  @@index([companyId, employeeId, leaveYearKey], map: "leave_balances_company_id_employee_id_leave_year_key_idx")
   @@map("leave_balances")
 }
 
 model LeaveRequest {
-  id               String         @id @default(uuid())
-  employeeId       String         @map("employee_id") @db.VarChar(64)
-  leaveType        LeaveType      @map("leave_type")
-  dayType          LeaveDayType   @default(FULL_DAY) @map("day_type")
-  startDate        DateTime       @map("start_date") @db.Date
-  endDate          DateTime       @map("end_date") @db.Date
-  totalDays        Float          @map("total_days")
-  reason           String         @db.VarChar(500)
-  targetHrEmail    String?        @map("target_hr_email") @db.VarChar(255)
-  status           ApprovalStatus @default(PENDING)
-  reviewedByUserId String?        @map("reviewed_by_user_id") @db.VarChar(64)
-  reviewedByName   String?        @map("reviewed_by_name") @db.VarChar(128)
-  reviewedAt       DateTime?      @map("reviewed_at")
-  reviewComment    String?        @map("review_comment") @db.VarChar(500)
-  metadata         Json?
-  createdAt        DateTime       @default(now()) @map("created_at")
-  updatedAt        DateTime       @updatedAt @map("updated_at")
+  id                      String         @id @default(uuid())
+  companyId               String         @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  employeeId              String         @map("employee_id") @db.VarChar(64)
+  leaveType               String         @map("leave_type") @db.VarChar(64)
+  leaveYearKey            String?        @map("leave_year_key") @db.VarChar(64)
+  dayType                 LeaveDayType   @default(FULL_DAY) @map("day_type")
+  startDate               DateTime       @map("start_date") @db.Date
+  endDate                 DateTime       @map("end_date") @db.Date
+  totalDays               Float          @map("total_days")
+  reason                  String         @db.VarChar(500)
+  attachmentUrl           String?        @map("attachment_url") @db.VarChar(500)
+  targetHrEmail           String?        @map("target_hr_email") @db.VarChar(255)
+  status                  ApprovalStatus @default(PENDING)
+  policyVersionUsed       Int?           @map("policy_version_used")
+  reviewedByUserId        String?        @map("reviewed_by_user_id") @db.VarChar(64)
+  reviewedByName          String?        @map("reviewed_by_name") @db.VarChar(128)
+  reviewedAt              DateTime?      @map("reviewed_at")
+  reviewComment           String?        @map("review_comment") @db.VarChar(500)
+  cancellationRequestedAt DateTime?      @map("cancellation_requested_at")
+  cancellationReason      String?        @map("cancellation_reason") @db.VarChar(500)
+  metadata                Json?
+  createdAt               DateTime       @default(now()) @map("created_at")
+  updatedAt               DateTime       @updatedAt @map("updated_at")
 
-  @@index([employeeId])
-  @@index([status])
-  @@index([startDate, endDate])
+  @@index([employeeId], map: "leave_requests_employee_id_idx")
+  @@index([status], map: "leave_requests_status_idx")
+  @@index([startDate, endDate], map: "leave_requests_start_date_end_date_idx")
+  @@index([companyId, employeeId, status], map: "leave_requests_company_id_employee_id_status_idx")
   @@map("leave_requests")
+}
+
+model LeaveLedgerTransaction {
+  id                    String                     @id @default(uuid())
+  companyId             String                     @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  employeeId            String                     @map("employee_id") @db.VarChar(64)
+  leaveType             String                     @map("leave_type") @db.VarChar(64)
+  leaveYearKey          String                     @map("leave_year_key") @db.VarChar(64)
+  leaveYear             Int                        @map("leave_year")
+  periodMonth           String?                    @map("period_month") @db.VarChar(7)
+  transactionType       LeaveLedgerTransactionType @map("transaction_type")
+  days                  Float
+  balanceAfter          Float?                     @map("balance_after")
+  policyVersionId       String?                    @map("policy_version_id") @db.VarChar(64)
+  policyVersionNumber   Int?                       @map("policy_version_number")
+  classificationAtEvent String?                    @map("classification_at_event") @db.VarChar(32)
+  idempotencyKey        String?                    @unique(map: "leave_ledger_transactions_idempotency_key_key") @map("idempotency_key") @db.VarChar(160)
+  referenceId           String?                    @map("reference_id") @db.VarChar(64)
+  description           String?                    @db.VarChar(500)
+  metadata              Json?
+  createdByUserId       String?                    @map("created_by_user_id") @db.VarChar(64)
+  createdAt             DateTime                   @default(now()) @map("created_at")
+
+  @@index([companyId, employeeId, leaveYearKey, createdAt], map: "ltx_comp_emp_fy_created_idx")
+  @@index([companyId, leaveType, transactionType], map: "ltx_comp_type_tx_idx")
+  @@index([employeeId, createdAt], map: "leave_ledger_transactions_employee_id_created_at_idx")
+  @@map("leave_ledger_transactions")
+}
+
+model MonthlyAccrualJobRun {
+  id             String           @id @default(uuid())
+  companyId      String           @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  leaveYearKey   String           @map("leave_year_key") @db.VarChar(64)
+  leaveYear      Int              @map("leave_year")
+  periodMonth    String           @map("period_month") @db.VarChar(7)
+  status         YearEndRunStatus @default(IN_PROGRESS)
+  triggeredBy    String           @default("CRON") @map("triggered_by") @db.VarChar(32)
+  totalEmployees Int              @default(0) @map("total_employees")
+  creditedCount  Int              @default(0) @map("credited_count")
+  skippedCount   Int              @default(0) @map("skipped_count")
+  failedCount    Int              @default(0) @map("failed_count")
+  errorSummary   String?          @map("error_summary") @db.Text
+  startedAt      DateTime         @default(now()) @map("started_at")
+  completedAt    DateTime?        @map("completed_at")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  @@unique([companyId, leaveYearKey, periodMonth], map: "m_accrual_comp_yr_mo_key")
+  @@index([companyId, status], map: "monthly_accrual_job_runs_company_id_status_idx")
+  @@map("monthly_accrual_job_runs")
 }
 
 model CompOffGrantRequest {
   id                  String         @id @default(uuid())
+  companyId           String         @default("DEFAULT") @map("company_id") @db.VarChar(64)
   employeeId          String         @map("employee_id") @db.VarChar(64)
   workedDate          DateTime       @map("worked_date") @db.Date
   daysRequested       Float          @map("days_requested")
@@ -321,35 +476,44 @@ model CompOffGrantRequest {
   createdAt           DateTime       @default(now()) @map("created_at")
   updatedAt           DateTime       @updatedAt @map("updated_at")
 
-  @@index([employeeId])
-  @@index([workedDate])
-  @@index([status])
+  @@index([employeeId], map: "comp_off_grant_requests_employee_id_idx")
+  @@index([workedDate], map: "comp_off_grant_requests_worked_date_idx")
+  @@index([status], map: "comp_off_grant_requests_status_idx")
+  @@index([companyId, employeeId], map: "comp_off_grant_requests_company_id_employee_id_idx")
   @@map("comp_off_grant_requests")
 }
 
 model CompOffCredit {
   id             String              @id @default(uuid())
+  companyId      String              @default("DEFAULT") @map("company_id") @db.VarChar(64)
   employeeId     String              @map("employee_id") @db.VarChar(64)
-  grantRequestId String              @unique @map("grant_request_id")
+  grantRequestId String              @unique(map: "comp_off_credits_grant_request_id_key") @map("grant_request_id")
   grantedDays    Float               @map("granted_days")
+  usedDays       Float               @default(0) @map("used_days")
+  expiredDays    Float               @default(0) @map("expired_days")
   remainingDays  Float               @map("remaining_days")
   earnedDate     DateTime            @map("earned_date") @db.Date
   expiresAt      DateTime?           @map("expires_at") @db.Date
+  isExpired      Boolean             @default(false) @map("is_expired")
   createdAt      DateTime            @default(now()) @map("created_at")
   grantRequest   CompOffGrantRequest @relation(fields: [grantRequestId], references: [id], onDelete: Cascade)
 
-  @@index([employeeId])
-  @@index([expiresAt])
+  @@index([employeeId], map: "comp_off_credits_employee_id_idx")
+  @@index([expiresAt], map: "comp_off_credits_expires_at_idx")
+  @@index([companyId, employeeId], map: "comp_off_credits_company_id_employee_id_idx")
   @@map("comp_off_credits")
 }
 
 model PublicHoliday {
   id        String   @id @default(uuid())
-  date      DateTime @unique @db.Date
+  companyId String   @default("DEFAULT") @map("company_id") @db.VarChar(64)
+  date      DateTime @db.Date
   name      String   @db.VarChar(128)
   officeId  String?  @map("office_id") @db.VarChar(64)
   createdAt DateTime @default(now()) @map("created_at")
 
+  @@unique([companyId, date], map: "public_holidays_company_id_date_key")
+  @@index([companyId], map: "public_holidays_company_id_idx")
   @@map("public_holidays")
 }
 
@@ -418,7 +582,26 @@ model LeaveYearConfig {
   encashmentSalaryDivisor   Float?                    @map("encashment_salary_divisor")
   encashmentMultiplier      Float?                    @default(1) @map("encashment_multiplier")
   encashmentCurrency        String                    @default("INR") @map("encashment_currency") @db.VarChar(12)
-  updatedByUserId           String?                   @map("updated_by_user_id") @db.VarChar(64)
+  monthlyAccrualEnabled          Boolean                   @default(true) @map("monthly_accrual_enabled")
+  newJoinerProbationMonths       Int                       @default(6) @map("new_joiner_probation_months")
+  newJoinerEligibilityUnit       LeaveEligibilityUnit      @default(MONTHS) @map("new_joiner_eligibility_unit")
+  newJoinerMaxPerMonth           Float?                    @default(1) @map("new_joiner_max_per_month")
+  newJoinerAccrualFrequency      AccrualFrequencyType      @default(MONTHLY) @map("new_joiner_accrual_frequency")
+  newJoinerJoiningMonthEligible  Boolean                   @default(true) @map("new_joiner_joining_month_eligible")
+  newJoinerPartialMonthMode      PartialMonthProrationMode @default(CUTOFF_DAY) @map("new_joiner_partial_month_mode")
+  newJoinerCutoffDay             Int                       @default(15) @map("new_joiner_cutoff_day")
+  newJoinerCreditDay             Int                       @default(1) @map("new_joiner_credit_day")
+  newJoinerRoundingMode          LeaveRoundingMode         @default(HALF_DAY) @map("new_joiner_rounding_mode")
+  oldEmployeeCreditMethod        AccrualFrequencyType      @default(YEARLY) @map("old_employee_credit_method")
+  oldEmployeeMonthlyAllocation   Float?                    @map("old_employee_monthly_allocation")
+  oldEmployeeProrationMode       PartialMonthProrationMode @default(CUTOFF_DAY) @map("old_employee_proration_mode")
+  oldEmployeeEffectiveDate       DateTime?                 @map("old_employee_effective_date") @db.Date
+  compOffEnabled                 Boolean                   @default(true) @map("comp_off_enabled")
+  compOffMinHoursHalf            Float                     @default(4) @map("comp_off_min_hours_half")
+  compOffMinHoursFull            Float                     @default(8) @map("comp_off_min_hours_full")
+  compOffDefaultExpiryDays       Int?                      @default(90) @map("comp_off_default_expiry_days")
+  mixCompOffWithLeaveBalances    Boolean                   @default(false) @map("mix_comp_off_with_leave_balances")
+  updatedByUserId                String?                   @map("updated_by_user_id") @db.VarChar(64)
   updatedByName             String?                   @map("updated_by_name") @db.VarChar(128)
   createdAt                 DateTime                  @default(now()) @map("created_at")
   updatedAt                 DateTime                  @updatedAt @map("updated_at")
@@ -500,7 +683,7 @@ model LeaveYearEndTransaction {
   nextLeaveYear        Int                       @map("next_leave_year")
   employeeId           String                    @map("employee_id") @db.VarChar(64)
   employeeName         String?                   @map("employee_name") @db.VarChar(128)
-  leaveType            LeaveType                 @map("leave_type")
+  leaveType            String                    @map("leave_type") @db.VarChar(64)
   policyApplied        LeaveSettlementPolicyType @map("policy_applied")
   transactionType      YearEndTransactionType    @map("transaction_type")
   openingAllocatedDays Float                     @default(0) @map("opening_allocated_days")

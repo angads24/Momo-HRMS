@@ -116,7 +116,7 @@ export default function HrHomeScreen() {
                         {String(lv.metadata?.employeeName || lv.employeeId)}
                       </Text>
                       <Text style={styles.meta}>
-                        {lv.leaveType.replace('_', '-')} • {lv.totalDays} day(s) ({String(lv.startDate).slice(0, 10)} → {String(lv.endDate).slice(0, 10)})
+                        {lv.leaveType.replace(/_/g, ' ')} • {lv.totalDays} day(s) ({String(lv.startDate).slice(0, 10)} → {String(lv.endDate).slice(0, 10)})
                       </Text>
                       <Text style={styles.reason}>"{lv.reason}"</Text>
                       <View style={styles.btnRow}>

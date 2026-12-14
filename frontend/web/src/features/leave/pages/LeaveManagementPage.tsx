@@ -42,15 +42,21 @@ import { filterEmployeesForViewerScope, resolveHrAssignedOffices } from '../../.
 import type { Employee } from '../../../types/employee';
 import {
   adjustLeaveBalance,
+  createLeavePolicy,
   deleteHoliday,
+  deleteLeavePolicy,
+  fetchCompanyLeaveRules,
   fetchHolidays,
   fetchLeaveBalances,
   fetchLeavePolicies,
   fetchTeamLeaveCalendar,
+  runMonthlyAccrual,
   saveHoliday,
+  updateCompanyLeaveRules,
   updateLeavePolicy,
 } from '../services/leaveService';
 import type {
+  CompanyLeaveRules,
   CompOffSummary,
   LeaveBalanceItem,
   LeavePolicy,
@@ -58,6 +64,130 @@ import type {
   PublicHolidayItem,
 } from '../types/leave';
 import { LeaveYearSettlementSection } from '../components/LeaveYearSettlementSection';
+
+function toPolicyCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^A-Z0-9_]/g, '')
+    .slice(0, 64);
+}
+
+interface PolicyFormState {
+  isNew: boolean;
+  leaveType: string;
+  codeEditedManually: boolean;
+  displayName: string;
+  description: string;
+  isUnlimited: boolean;
+  annualQuotaDays: string;
+  newJoinerAnnualQuotaDays: string;
+  newJoinerMonthlyRate: string;
+  oldEmployeeAnnualQuotaDays: string;
+  oldEmployeeMonthlyRate: string;
+  minApplicationDays: string;
+  maxConsecutiveDays: string;
+  maxAccumulationDays: string;
+  allowNegativeBalance: boolean;
+  isPaid: boolean;
+  requiresDocument: boolean;
+  documentRequiredAfterDays: string;
+  effectiveFrom: string;
+  changeReason: string;
+  allowHalfDay: boolean;
+  minAdvanceNoticeDays: string;
+  excludeWeekends: boolean;
+  excludeHolidays: boolean;
+  isActive: boolean;
+  isSystem: boolean;
+}
+
+function emptyPolicyForm(): PolicyFormState {
+  return {
+    isNew: true,
+    leaveType: '',
+    codeEditedManually: false,
+    displayName: '',
+    description: '',
+    isUnlimited: false,
+    annualQuotaDays: '12',
+    newJoinerAnnualQuotaDays: '',
+    newJoinerMonthlyRate: '',
+    oldEmployeeAnnualQuotaDays: '',
+    oldEmployeeMonthlyRate: '',
+    minApplicationDays: '',
+    maxConsecutiveDays: '',
+    maxAccumulationDays: '',
+    allowNegativeBalance: false,
+    isPaid: true,
+    requiresDocument: false,
+    documentRequiredAfterDays: '',
+    effectiveFrom: new Date().toISOString().split('T')[0],
+    changeReason: '',
+    allowHalfDay: true,
+    minAdvanceNoticeDays: '0',
+    excludeWeekends: true,
+    excludeHolidays: true,
+    isActive: true,
+    isSystem: false,
+  };
+}
+
+function policyToForm(p: LeavePolicy): PolicyFormState {
+  return {
+    isNew: false,
+    leaveType: p.leaveType,
+    codeEditedManually: true,
+    displayName: p.displayName,
+    description: p.description || '',
+    isUnlimited: p.annualQuotaDays === null,
+    annualQuotaDays: p.annualQuotaDays === null ? '0' : String(p.annualQuotaDays),
+    newJoinerAnnualQuotaDays:
+      p.newJoinerAnnualQuotaDays !== null && p.newJoinerAnnualQuotaDays !== undefined
+        ? String(p.newJoinerAnnualQuotaDays)
+        : '',
+    newJoinerMonthlyRate:
+      p.newJoinerMonthlyRate !== null && p.newJoinerMonthlyRate !== undefined
+        ? String(p.newJoinerMonthlyRate)
+        : '',
+    oldEmployeeAnnualQuotaDays:
+      p.oldEmployeeAnnualQuotaDays !== null && p.oldEmployeeAnnualQuotaDays !== undefined
+        ? String(p.oldEmployeeAnnualQuotaDays)
+        : '',
+    oldEmployeeMonthlyRate:
+      p.oldEmployeeMonthlyRate !== null && p.oldEmployeeMonthlyRate !== undefined
+        ? String(p.oldEmployeeMonthlyRate)
+        : '',
+    minApplicationDays:
+      p.minApplicationDays !== null && p.minApplicationDays !== undefined
+        ? String(p.minApplicationDays)
+        : '',
+    maxConsecutiveDays:
+      p.maxConsecutiveDays !== null && p.maxConsecutiveDays !== undefined
+        ? String(p.maxConsecutiveDays)
+        : '',
+    maxAccumulationDays:
+      p.maxAccumulationDays !== null && p.maxAccumulationDays !== undefined
+        ? String(p.maxAccumulationDays)
+        : '',
+    allowNegativeBalance: p.allowNegativeBalance ?? false,
+    isPaid: p.isPaid ?? true,
+    requiresDocument: p.requiresDocument ?? false,
+    documentRequiredAfterDays:
+      p.documentRequiredAfterDays !== null && p.documentRequiredAfterDays !== undefined
+        ? String(p.documentRequiredAfterDays)
+        : '',
+    effectiveFrom: p.effectiveFrom ? String(p.effectiveFrom).slice(0, 10) : new Date().toISOString().split('T')[0],
+    changeReason: '',
+    allowHalfDay: p.allowHalfDay,
+    minAdvanceNoticeDays: String(p.minAdvanceNoticeDays ?? 0),
+    excludeWeekends: p.excludeWeekends,
+    excludeHolidays: p.excludeHolidays,
+    isActive: p.isActive,
+    isSystem: Boolean(p.isSystem || p.leaveType === 'COMP_OFF' || p.leaveType === 'UNPAID'),
+  };
+}
 
 export default function LeaveManagementPage() {
   const theme = useTheme();
@@ -80,7 +210,7 @@ export default function LeaveManagementPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selectedEmpCode, setSelectedEmpCode] = useState('');
   const [balances, setBalances] = useState<LeaveBalanceItem[]>([]);
-  const [balanceYear, setBalanceYear] = useState<number | null>(null);
+  const [balanceYear, setBalanceYear] = useState<string | null>(null);
   const [compOffSummary, setCompOffSummary] = useState<CompOffSummary | null>(null);
   const [loadingBal, setLoadingBal] = useState(false);
   const [adjusting, setAdjusting] = useState<LeaveBalanceItem | null>(null);
@@ -89,7 +219,35 @@ export default function LeaveManagementPage() {
   // Policies & Holidays state
   const [policies, setPolicies] = useState<LeavePolicy[]>([]);
   const [holidays, setHolidays] = useState<PublicHolidayItem[]>([]);
-  const [editingPolicy, setEditingPolicy] = useState<LeavePolicy | null>(null);
+  const [companyRules, setCompanyRules] = useState<CompanyLeaveRules>({
+    companyId: 'DEFAULT',
+    monthlyAccrualEnabled: true,
+    newJoinerProbationMonths: 6,
+    newJoinerMaxPerMonth: 1,
+  });
+  const [editingNewJoinerRule, setEditingNewJoinerRule] = useState<{
+    enabled: boolean;
+    months: string;
+    eligibilityUnit: 'MONTHS' | 'DAYS';
+    maxPerMonth: string;
+    accrualFrequency: 'MONTHLY' | 'YEARLY';
+    joiningMonthEligible: boolean;
+    partialMonthMode: 'NONE' | 'PRO_RATA_DAYS' | 'CUTOFF_DAY';
+    cutoffDay: string;
+    creditDay: string;
+    roundingMode: 'HALF_DAY' | 'EXACT_2DEC' | 'CEIL_HALF' | 'FLOOR_HALF';
+    oldEmployeeCreditMethod: 'MONTHLY' | 'YEARLY';
+    oldEmployeeMonthlyAllocation: string;
+    oldEmployeeProrationMode: 'NONE' | 'PRO_RATA_DAYS' | 'CUTOFF_DAY';
+    compOffEnabled: boolean;
+    compOffMinHoursHalf: string;
+    compOffMinHoursFull: string;
+    compOffDefaultExpiryDays: string;
+  } | null>(null);
+  const [savingCompanyRule, setSavingCompanyRule] = useState(false);
+  const [policyForm, setPolicyForm] = useState<PolicyFormState | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [deletingPolicy, setDeletingPolicy] = useState<LeavePolicy | null>(null);
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
 
@@ -112,9 +270,16 @@ export default function LeaveManagementPage() {
 
   const loadPoliciesAndHolidays = useCallback(async () => {
     try {
-      const [pols, hols] = await Promise.all([fetchLeavePolicies(true), fetchHolidays()]);
+      const [pols, hols, rules] = await Promise.all([
+        fetchLeavePolicies(true),
+        fetchHolidays(),
+        fetchCompanyLeaveRules().catch(() => null),
+      ]);
       setPolicies(pols);
       setHolidays(hols);
+      if (rules) {
+        setCompanyRules(rules);
+      }
     } catch {
       setError('Could not load leave policies.');
     }
@@ -171,7 +336,8 @@ export default function LeaveManagementPage() {
     try {
       const res = await fetchLeaveBalances(empCode);
       setBalances(res.balances || []);
-      setBalanceYear(res.year ?? res.balances?.[0]?.year ?? null);
+      const yrLabel = res.leaveYearLabel || (res.year ?? res.balances?.[0]?.year);
+      setBalanceYear(yrLabel ? String(yrLabel) : null);
       setCompOffSummary(res.compOffSummary || null);
     } catch {
       setError('Could not load employee leave balances.');
@@ -189,25 +355,202 @@ export default function LeaveManagementPage() {
   const effectiveTab = !isAdmin && tab === 'settlement' ? 'calendar' : tab;
 
   const handleSavePolicy = async () => {
-    if (!editingPolicy) return;
+    if (!policyForm) return;
+    const displayName = policyForm.displayName.trim();
+    if (!displayName) {
+      setError('Display name is required.');
+      return;
+    }
+
+    const code = toPolicyCode(policyForm.leaveType || displayName);
+    if (policyForm.isNew && code.length < 2) {
+      setError('Policy code must have at least 2 alphanumeric characters.');
+      return;
+    }
+
+    const quota = policyForm.isUnlimited ? null : Number(policyForm.annualQuotaDays);
+    if (!policyForm.isUnlimited && (isNaN(quota as number) || (quota as number) < 0 || (quota as number) > 365)) {
+      setError('Annual quota must be between 0 and 365 days.');
+      return;
+    }
+
+    const notice = Number(policyForm.minAdvanceNoticeDays);
+    if (isNaN(notice) || notice < 0 || notice > 90) {
+      setError('Min advance notice must be between 0 and 90 days.');
+      return;
+    }
+
+    const optNum = (raw: string): number | null =>
+      raw.trim() === '' ? null : isNaN(Number(raw)) ? null : Number(raw);
+
+    setSavingPolicy(true);
     try {
-      await updateLeavePolicy(editingPolicy.leaveType, {
-        displayName: editingPolicy.displayName,
-        description: editingPolicy.description,
-        annualQuotaDays: editingPolicy.annualQuotaDays,
-        allowHalfDay: editingPolicy.allowHalfDay,
-        minAdvanceNoticeDays: editingPolicy.minAdvanceNoticeDays,
-        maxConsecutiveDays: editingPolicy.maxConsecutiveDays,
-        excludeWeekends: editingPolicy.excludeWeekends,
-        excludeHolidays: editingPolicy.excludeHolidays,
-        compOffExpiryDays: editingPolicy.compOffExpiryDays,
-        isActive: editingPolicy.isActive,
-      });
-      setFeedback(`Updated policy for ${editingPolicy.displayName}.`);
-      setEditingPolicy(null);
+      const commonExtra = {
+        newJoinerAnnualQuotaDays: optNum(policyForm.newJoinerAnnualQuotaDays),
+        newJoinerMonthlyRate: optNum(policyForm.newJoinerMonthlyRate),
+        oldEmployeeAnnualQuotaDays: optNum(policyForm.oldEmployeeAnnualQuotaDays),
+        oldEmployeeMonthlyRate: optNum(policyForm.oldEmployeeMonthlyRate),
+        minApplicationDays: optNum(policyForm.minApplicationDays),
+        maxConsecutiveDays: optNum(policyForm.maxConsecutiveDays),
+        maxAccumulationDays: optNum(policyForm.maxAccumulationDays),
+        allowNegativeBalance: policyForm.allowNegativeBalance,
+        isPaid: policyForm.isPaid,
+        requiresDocument: policyForm.requiresDocument,
+        documentRequiredAfterDays: optNum(policyForm.documentRequiredAfterDays),
+        effectiveFrom: policyForm.effectiveFrom || undefined,
+        changeReason: policyForm.changeReason.trim() || undefined,
+      };
+      if (policyForm.isNew) {
+        const created = await createLeavePolicy({
+          leaveType: code,
+          displayName,
+          description: policyForm.description.trim() || undefined,
+          annualQuotaDays: quota,
+          allowHalfDay: policyForm.allowHalfDay,
+          minAdvanceNoticeDays: Math.trunc(notice),
+          excludeWeekends: policyForm.excludeWeekends,
+          excludeHolidays: policyForm.excludeHolidays,
+          isActive: policyForm.isActive,
+          ...commonExtra,
+        });
+        setFeedback(`Created leave policy "${created.displayName}" (${created.leaveType}).`);
+      } else {
+        await updateLeavePolicy(policyForm.leaveType, {
+          displayName,
+          description: policyForm.description.trim() || null,
+          ...(policyForm.leaveType !== 'COMP_OFF' ? { annualQuotaDays: quota } : {}),
+          allowHalfDay: policyForm.allowHalfDay,
+          minAdvanceNoticeDays: Math.trunc(notice),
+          excludeWeekends: policyForm.excludeWeekends,
+          excludeHolidays: policyForm.excludeHolidays,
+          isActive: policyForm.isActive,
+          ...commonExtra,
+        });
+        setFeedback(`Updated policy for ${displayName}.`);
+      }
+      setPolicyForm(null);
       await loadPoliciesAndHolidays();
+      if (tab === 'balances' && selectedEmpCode) {
+        await loadEmployeeBalances(selectedEmpCode);
+      }
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Failed to update leave policy.');
+      setError(
+        err?.response?.data?.message ||
+          (policyForm.isNew ? 'Failed to create leave policy.' : 'Failed to update leave policy.'),
+      );
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handleToggleNewJoinerRule = async (enabled: boolean) => {
+    setSavingCompanyRule(true);
+    try {
+      const updated = await updateCompanyLeaveRules({
+        newJoinerProbationMonths: enabled
+          ? companyRules.newJoinerProbationMonths > 0
+            ? companyRules.newJoinerProbationMonths
+            : 6
+          : 0,
+        newJoinerMaxPerMonth:
+          companyRules.newJoinerMaxPerMonth !== undefined
+            ? companyRules.newJoinerMaxPerMonth
+            : 1,
+      });
+      setCompanyRules(updated);
+      if (selectedEmpCode) {
+        await loadEmployeeBalances(selectedEmpCode);
+      }
+      setFeedback(
+        enabled
+          ? updated.newJoinerMaxPerMonth !== null
+            ? `New joiner rule enabled (DOJ within ${updated.newJoinerProbationMonths} months: ${updated.newJoinerMaxPerMonth}d/month with carryover; after ${updated.newJoinerProbationMonths}m: normal system).`
+            : `New joiner rule enabled (DOJ within ${updated.newJoinerProbationMonths} months: follows system leave policy monthly rate with carryover).`
+          : 'New joiner rule disabled — all employees follow the normal yearly leave system.',
+      );
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Failed to update new joiner rule.');
+    } finally {
+      setSavingCompanyRule(false);
+    }
+  };
+
+  const handleSaveNewJoinerRule = async () => {
+    if (!editingNewJoinerRule) return;
+    const months = editingNewJoinerRule.enabled ? Number(editingNewJoinerRule.months) : 0;
+    const maxPerMonth = editingNewJoinerRule.enabled
+      ? Number(editingNewJoinerRule.maxPerMonth)
+      : null;
+
+    if (editingNewJoinerRule.enabled && (isNaN(months) || months < 1 || months > 60)) {
+      setError('New joiner duration must be between 1 and 60 months.');
+      return;
+    }
+    if (
+      editingNewJoinerRule.enabled &&
+      (isNaN(maxPerMonth as number) || (maxPerMonth as number) < 0 || (maxPerMonth as number) > 31)
+    ) {
+      setError('Leaves accrued per month must be between 0 and 31.');
+      return;
+    }
+
+    setSavingCompanyRule(true);
+    try {
+      const updated = await updateCompanyLeaveRules({
+        newJoinerProbationMonths: Math.trunc(months),
+        newJoinerEligibilityUnit: editingNewJoinerRule.eligibilityUnit,
+        newJoinerMaxPerMonth: maxPerMonth,
+        newJoinerAccrualFrequency: editingNewJoinerRule.accrualFrequency,
+        newJoinerJoiningMonthEligible: editingNewJoinerRule.joiningMonthEligible,
+        newJoinerPartialMonthMode: editingNewJoinerRule.partialMonthMode,
+        newJoinerCutoffDay: Math.min(31, Math.max(1, Number(editingNewJoinerRule.cutoffDay) || 15)),
+        newJoinerCreditDay: Math.min(31, Math.max(1, Number(editingNewJoinerRule.creditDay) || 1)),
+        newJoinerRoundingMode: editingNewJoinerRule.roundingMode,
+        oldEmployeeCreditMethod: editingNewJoinerRule.oldEmployeeCreditMethod,
+        oldEmployeeMonthlyAllocation:
+          editingNewJoinerRule.oldEmployeeMonthlyAllocation.trim() === ''
+            ? null
+            : Number(editingNewJoinerRule.oldEmployeeMonthlyAllocation),
+        oldEmployeeProrationMode: editingNewJoinerRule.oldEmployeeProrationMode,
+        compOffEnabled: editingNewJoinerRule.compOffEnabled,
+        compOffMinHoursHalf: Number(editingNewJoinerRule.compOffMinHoursHalf) || 4,
+        compOffMinHoursFull: Number(editingNewJoinerRule.compOffMinHoursFull) || 8,
+        compOffDefaultExpiryDays:
+          editingNewJoinerRule.compOffDefaultExpiryDays.trim() === ''
+            ? null
+            : Number(editingNewJoinerRule.compOffDefaultExpiryDays),
+      });
+      setCompanyRules(updated);
+      setEditingNewJoinerRule(null);
+      if (selectedEmpCode) {
+        await loadEmployeeBalances(selectedEmpCode);
+      }
+      setFeedback(
+        updated.newJoinerProbationMonths > 0
+          ? updated.newJoinerMaxPerMonth !== null
+            ? `Updated new joiner rule: DOJ within ${updated.newJoinerProbationMonths} month(s) -> max ${updated.newJoinerMaxPerMonth} day(s)/month with carryover.`
+            : `Updated new joiner rule: DOJ within ${updated.newJoinerProbationMonths} month(s) -> follows system leave policy monthly rate.`
+          : 'New joiner rule disabled — all employees follow the normal yearly leave system.',
+      );
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Failed to save new joiner rule.');
+    } finally {
+      setSavingCompanyRule(false);
+    }
+  };
+
+  const handleConfirmDeletePolicy = async () => {
+    if (!deletingPolicy) return;
+    try {
+      await deleteLeavePolicy(deletingPolicy.leaveType);
+      setDeletingPolicy(null);
+      await loadPoliciesAndHolidays();
+      if (tab === 'balances' && selectedEmpCode) {
+        await loadEmployeeBalances(selectedEmpCode);
+      }
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Failed to delete leave policy.');
+      setDeletingPolicy(null);
     }
   };
 
@@ -450,7 +793,7 @@ export default function LeaveManagementPage() {
                   size="small"
                   color="primary"
                   variant="outlined"
-                  label={`Active Leave Year: ${balanceYear}`}
+                  label={`FY ${balanceYear}`}
                   sx={{ fontWeight: 700 }}
                 />
               )}
@@ -513,9 +856,54 @@ export default function LeaveManagementPage() {
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '2fr 1fr' }, gap: 3 }}>
           <Card variant="outlined" sx={{ borderRadius: 3 }}>
             <CardContent sx={{ p: 3 }}>
-              <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>
-                Leave Policy Rules
-              </Typography>
+              <Box
+                sx={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 1.5,
+                  mb: 2,
+                }}
+              >
+                <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                  Leave Policy Rules
+                </Typography>
+                {isAdmin && (
+                  <Stack direction="row" spacing={1}>
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      disabled={savingCompanyRule}
+                      onClick={async () => {
+                        setSavingCompanyRule(true);
+                        try {
+                          const run: any = await runMonthlyAccrual(companyRules.companyId);
+                          setFeedback(
+                            `Monthly accrual run (${run.periodMonth || 'current'}): credited ${run.creditedCount ?? 0}, skipped ${run.skippedCount ?? 0}.`,
+                          );
+                        } catch (err: any) {
+                          setError(err?.response?.data?.message || 'Failed to execute monthly accrual.');
+                        } finally {
+                          setSavingCompanyRule(false);
+                        }
+                      }}
+                      sx={{ textTransform: 'none', fontWeight: 700 }}
+                    >
+                      Run Accrual Now
+                    </Button>
+                    <Button
+                      variant="contained"
+                      size="small"
+                      startIcon={<AddIcon />}
+                      onClick={() => setPolicyForm(emptyPolicyForm())}
+                      sx={{ textTransform: 'none', fontWeight: 700 }}
+                    >
+                      Create Policy
+                    </Button>
+                  </Stack>
+                )}
+              </Box>
               <TableContainer>
                 <Table size="small">
                   <TableHead>
@@ -525,43 +913,162 @@ export default function LeaveManagementPage() {
                       <TableCell sx={{ fontWeight: 700 }}>Half-Day</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Skip Weekends/Holidays</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>Status</TableCell>
-                      {isAdmin && <TableCell align="right" sx={{ fontWeight: 700 }}>Edit</TableCell>}
+                      {isAdmin && <TableCell align="right" sx={{ fontWeight: 700 }}>Actions</TableCell>}
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {policies.map((p) => (
-                      <TableRow key={p.id} hover>
-                        <TableCell>
-                          <Typography variant="body2" sx={{ fontWeight: 700 }}>{p.displayName}</Typography>
-                          <Typography variant="caption" color="text.secondary">{p.leaveType}</Typography>
+                    {policies.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={isAdmin ? 6 : 5} align="center" sx={{ py: 4 }}>
+                          <Typography variant="body2" color="text.secondary">
+                            No leave policies defined yet. Click &ldquo;Create Policy&rdquo; to add one.
+                          </Typography>
                         </TableCell>
-                        <TableCell align="right">
-                          {p.leaveType === 'COMP_OFF'
-                            ? 'Earned Credits'
-                            : p.annualQuotaDays === null
-                            ? 'Unlimited'
-                            : `${p.annualQuotaDays}d`}
-                        </TableCell>
-                        <TableCell>{p.allowHalfDay ? 'Allowed' : 'Full-day only'}</TableCell>
-                        <TableCell>
-                          {p.excludeWeekends ? 'Weekends ' : ''}
-                          {p.excludeHolidays ? '• Holidays' : ''}
-                        </TableCell>
-                        <TableCell>
-                          <Chip size="small" label={p.isActive ? 'Active' : 'Disabled'} color={p.isActive ? 'success' : 'default'} />
-                        </TableCell>
-                        {isAdmin && (
-                          <TableCell align="right">
-                            <IconButton size="small" onClick={() => setEditingPolicy({ ...p })}>
-                              <EditIcon fontSize="small" />
-                            </IconButton>
-                          </TableCell>
-                        )}
                       </TableRow>
-                    ))}
+                    ) : (
+                      policies.map((p) => {
+                        const isSystemPolicy = Boolean(
+                          p.isSystem || p.leaveType === 'COMP_OFF' || p.leaveType === 'UNPAID',
+                        );
+                        return (
+                          <TableRow key={p.id} hover>
+                            <TableCell>
+                              <Typography variant="body2" sx={{ fontWeight: 700 }}>{p.displayName}</Typography>
+                              <Typography variant="caption" color="text.secondary">{p.leaveType}</Typography>
+                            </TableCell>
+                            <TableCell align="right">
+                              {p.leaveType === 'COMP_OFF'
+                                ? 'Earned Credits'
+                                : p.annualQuotaDays === null
+                                ? 'Unlimited'
+                                : `${p.annualQuotaDays}d`}
+                            </TableCell>
+                            <TableCell>{p.allowHalfDay ? 'Allowed' : 'Full-day only'}</TableCell>
+                            <TableCell>
+                              {p.excludeWeekends ? 'Weekends ' : ''}
+                              {p.excludeHolidays ? '• Holidays' : ''}
+                            </TableCell>
+                            <TableCell>
+                              <Chip size="small" label={p.isActive ? 'Active' : 'Disabled'} color={p.isActive ? 'success' : 'default'} />
+                            </TableCell>
+                            {isAdmin && (
+                              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                                <IconButton
+                                  size="small"
+                                  title="Edit policy"
+                                  onClick={() => setPolicyForm(policyToForm(p))}
+                                >
+                                  <EditIcon fontSize="small" />
+                                </IconButton>
+                                {!isSystemPolicy && (
+                                  <IconButton
+                                    size="small"
+                                    color="error"
+                                    title="Delete policy"
+                                    onClick={() => setDeletingPolicy(p)}
+                                  >
+                                    <DeleteIcon fontSize="small" />
+                                  </IconButton>
+                                )}
+                              </TableCell>
+                            )}
+                          </TableRow>
+                        );
+                      })
+                    )}
                   </TableBody>
                 </Table>
               </TableContainer>
+
+              {/* Company-wide New Joiner Monthly Rule inside Leave Policy Rules */}
+              <Box sx={{ mt: 3, pt: 2.5, borderTop: 1, borderColor: 'divider' }}>
+                <Paper
+                  variant="outlined"
+                  sx={{
+                    p: 1.5,
+                    borderRadius: 2,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 1.5,
+                  }}
+                >
+                  <Box sx={{ flex: '1 1 240px' }}>
+                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                      New Joiner Leave Rule (DOJ Probation)
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {companyRules.newJoinerProbationMonths > 0
+                        ? companyRules.newJoinerMaxPerMonth !== null
+                          ? `DOJ within ${companyRules.newJoinerProbationMonths} month(s): accrues monthly up to ${companyRules.newJoinerMaxPerMonth} day(s)/month (with carryover). After ${companyRules.newJoinerProbationMonths} month(s) → normal yearly system.`
+                          : `DOJ within ${companyRules.newJoinerProbationMonths} month(s): accrues monthly per system leave policy rate (with carryover). After ${companyRules.newJoinerProbationMonths} month(s) → normal yearly system.`
+                        : 'Disabled — all employees follow the normal yearly leave system.'}
+                    </Typography>
+                  </Box>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                    <Chip
+                      size="small"
+                      label={companyRules.newJoinerProbationMonths > 0 ? 'Active' : 'Disabled'}
+                      color={companyRules.newJoinerProbationMonths > 0 ? 'success' : 'default'}
+                    />
+                    {isAdmin && (
+                      <>
+                        <Switch
+                          size="small"
+                          disabled={savingCompanyRule}
+                          checked={companyRules.newJoinerProbationMonths > 0}
+                          onChange={(e) => void handleToggleNewJoinerRule(e.target.checked)}
+                        />
+                        <IconButton
+                          size="small"
+                          title="Edit new joiner rule"
+                          onClick={() =>
+                            setEditingNewJoinerRule({
+                              enabled: companyRules.newJoinerProbationMonths > 0,
+                              months: String(
+                                companyRules.newJoinerProbationMonths > 0
+                                  ? companyRules.newJoinerProbationMonths
+                                  : 6,
+                              ),
+                              eligibilityUnit: companyRules.newJoinerEligibilityUnit || 'MONTHS',
+                              maxPerMonth: String(
+                                companyRules.newJoinerMaxPerMonth !== null &&
+                                  companyRules.newJoinerMaxPerMonth !== undefined
+                                  ? companyRules.newJoinerMaxPerMonth
+                                  : 1,
+                              ),
+                              accrualFrequency: companyRules.newJoinerAccrualFrequency || 'MONTHLY',
+                              joiningMonthEligible: companyRules.newJoinerJoiningMonthEligible ?? true,
+                              partialMonthMode: companyRules.newJoinerPartialMonthMode || 'CUTOFF_DAY',
+                              cutoffDay: String(companyRules.newJoinerCutoffDay ?? 15),
+                              creditDay: String(companyRules.newJoinerCreditDay ?? 1),
+                              roundingMode: companyRules.newJoinerRoundingMode || 'HALF_DAY',
+                              oldEmployeeCreditMethod: companyRules.oldEmployeeCreditMethod || 'YEARLY',
+                              oldEmployeeMonthlyAllocation:
+                                companyRules.oldEmployeeMonthlyAllocation !== null &&
+                                companyRules.oldEmployeeMonthlyAllocation !== undefined
+                                  ? String(companyRules.oldEmployeeMonthlyAllocation)
+                                  : '',
+                              oldEmployeeProrationMode: companyRules.oldEmployeeProrationMode || 'CUTOFF_DAY',
+                              compOffEnabled: companyRules.compOffEnabled ?? true,
+                              compOffMinHoursHalf: String(companyRules.compOffMinHoursHalf ?? 4),
+                              compOffMinHoursFull: String(companyRules.compOffMinHoursFull ?? 8),
+                              compOffDefaultExpiryDays:
+                                companyRules.compOffDefaultExpiryDays !== null &&
+                                companyRules.compOffDefaultExpiryDays !== undefined
+                                  ? String(companyRules.compOffDefaultExpiryDays)
+                                  : '',
+                            })
+                          }
+                        >
+                          <EditIcon fontSize="small" />
+                        </IconButton>
+                      </>
+                    )}
+                  </Stack>
+                </Paper>
+              </Box>
             </CardContent>
           </Card>
 
@@ -646,49 +1153,108 @@ export default function LeaveManagementPage() {
         />
       )}
 
-      {/* Policy Edit Dialog */}
+      {/* Create / Edit Leave Policy Dialog */}
       <Dialog
-        open={Boolean(editingPolicy)}
-        onClose={() => setEditingPolicy(null)}
+        open={Boolean(policyForm)}
+        onClose={() => setPolicyForm(null)}
         maxWidth="xs"
         fullWidth
         fullScreen={isMobile}
       >
-        <DialogTitle sx={{ fontWeight: 800 }}>Edit {editingPolicy?.displayName}</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 800 }}>
+          {policyForm?.isNew ? 'Create Leave Policy' : `Edit ${policyForm?.displayName}`}
+        </DialogTitle>
         <DialogContent>
-          {editingPolicy && (
+          {policyForm && (
             <Stack spacing={2} sx={{ mt: 1 }}>
               <TextField
                 label="Display Name"
+                placeholder="e.g. Maternity Leave"
                 size="small"
-                value={editingPolicy.displayName}
-                onChange={(e) => setEditingPolicy({ ...editingPolicy, displayName: e.target.value })}
+                required
+                value={policyForm.displayName}
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  setPolicyForm({
+                    ...policyForm,
+                    displayName: nextName,
+                    leaveType:
+                      policyForm.isNew && !policyForm.codeEditedManually
+                        ? toPolicyCode(nextName)
+                        : policyForm.leaveType,
+                  });
+                }}
               />
-              {editingPolicy.leaveType !== 'COMP_OFF' && editingPolicy.leaveType !== 'UNPAID' && (
-                <TextField
-                  label="Annual Quota (Days)"
-                  type="number"
-                  size="small"
-                  value={editingPolicy.annualQuotaDays ?? 0}
-                  onChange={(e) =>
-                    setEditingPolicy({ ...editingPolicy, annualQuotaDays: Number(e.target.value) })
-                  }
-                />
+              <TextField
+                label="Policy Code"
+                placeholder="e.g. MATERNITY_LEAVE"
+                size="small"
+                required
+                disabled={!policyForm.isNew}
+                value={policyForm.leaveType}
+                helperText={
+                  policyForm.isNew
+                    ? 'Unique uppercase identifier (auto-generated from name, editable)'
+                    : 'Policy code cannot be changed after creation'
+                }
+                onChange={(e) =>
+                  setPolicyForm({
+                    ...policyForm,
+                    leaveType: toPolicyCode(e.target.value),
+                    codeEditedManually: true,
+                  })
+                }
+              />
+              <TextField
+                label="Description (Optional)"
+                size="small"
+                multiline
+                minRows={2}
+                value={policyForm.description}
+                onChange={(e) => setPolicyForm({ ...policyForm, description: e.target.value })}
+              />
+              {policyForm.leaveType !== 'COMP_OFF' && (
+                <>
+                  {policyForm.leaveType !== 'UNPAID' && (
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={policyForm.isUnlimited}
+                          onChange={(e) =>
+                            setPolicyForm({ ...policyForm, isUnlimited: e.target.checked })
+                          }
+                        />
+                      }
+                      label="Unlimited Annual Quota"
+                    />
+                  )}
+                  {!policyForm.isUnlimited && policyForm.leaveType !== 'UNPAID' && (
+                    <TextField
+                      label="Annual Quota (Days)"
+                      type="number"
+                      size="small"
+                      value={policyForm.annualQuotaDays}
+                      onChange={(e) =>
+                        setPolicyForm({ ...policyForm, annualQuotaDays: e.target.value })
+                      }
+                    />
+                  )}
+                </>
               )}
               <TextField
                 label="Min Advance Notice (Days)"
                 type="number"
                 size="small"
-                value={editingPolicy.minAdvanceNoticeDays}
+                value={policyForm.minAdvanceNoticeDays}
                 onChange={(e) =>
-                  setEditingPolicy({ ...editingPolicy, minAdvanceNoticeDays: Number(e.target.value) })
+                  setPolicyForm({ ...policyForm, minAdvanceNoticeDays: e.target.value })
                 }
               />
               <FormControlLabel
                 control={
                   <Switch
-                    checked={editingPolicy.allowHalfDay}
-                    onChange={(e) => setEditingPolicy({ ...editingPolicy, allowHalfDay: e.target.checked })}
+                    checked={policyForm.allowHalfDay}
+                    onChange={(e) => setPolicyForm({ ...policyForm, allowHalfDay: e.target.checked })}
                   />
                 }
                 label="Allow Half-Day Leave"
@@ -696,8 +1262,10 @@ export default function LeaveManagementPage() {
               <FormControlLabel
                 control={
                   <Switch
-                    checked={editingPolicy.excludeWeekends}
-                    onChange={(e) => setEditingPolicy({ ...editingPolicy, excludeWeekends: e.target.checked })}
+                    checked={policyForm.excludeWeekends}
+                    onChange={(e) =>
+                      setPolicyForm({ ...policyForm, excludeWeekends: e.target.checked })
+                    }
                   />
                 }
                 label="Exclude Weekends from Deduction"
@@ -705,8 +1273,10 @@ export default function LeaveManagementPage() {
               <FormControlLabel
                 control={
                   <Switch
-                    checked={editingPolicy.excludeHolidays}
-                    onChange={(e) => setEditingPolicy({ ...editingPolicy, excludeHolidays: e.target.checked })}
+                    checked={policyForm.excludeHolidays}
+                    onChange={(e) =>
+                      setPolicyForm({ ...policyForm, excludeHolidays: e.target.checked })
+                    }
                   />
                 }
                 label="Exclude Public Holidays"
@@ -714,8 +1284,93 @@ export default function LeaveManagementPage() {
               <FormControlLabel
                 control={
                   <Switch
-                    checked={editingPolicy.isActive}
-                    onChange={(e) => setEditingPolicy({ ...editingPolicy, isActive: e.target.checked })}
+                    checked={policyForm.allowNegativeBalance}
+                    onChange={(e) =>
+                      setPolicyForm({ ...policyForm, allowNegativeBalance: e.target.checked })
+                    }
+                  />
+                }
+                label="Allow Negative Balance"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={policyForm.isPaid}
+                    onChange={(e) => setPolicyForm({ ...policyForm, isPaid: e.target.checked })}
+                  />
+                }
+                label="Paid Leave"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={policyForm.requiresDocument}
+                    onChange={(e) =>
+                      setPolicyForm({ ...policyForm, requiresDocument: e.target.checked })
+                    }
+                  />
+                }
+                label="Require Supporting Document"
+              />
+              <TextField
+                label="New Joiner Monthly Rate Override (Optional)"
+                type="number"
+                size="small"
+                value={policyForm.newJoinerMonthlyRate}
+                onChange={(e) =>
+                  setPolicyForm({ ...policyForm, newJoinerMonthlyRate: e.target.value })
+                }
+              />
+              <TextField
+                label="Old Employee Monthly Rate Override (Optional)"
+                type="number"
+                size="small"
+                value={policyForm.oldEmployeeMonthlyRate}
+                onChange={(e) =>
+                  setPolicyForm({ ...policyForm, oldEmployeeMonthlyRate: e.target.value })
+                }
+              />
+              <TextField
+                label="Max Accumulation Limit (Days, Optional)"
+                type="number"
+                size="small"
+                value={policyForm.maxAccumulationDays}
+                onChange={(e) =>
+                  setPolicyForm({ ...policyForm, maxAccumulationDays: e.target.value })
+                }
+              />
+              <TextField
+                label="Min Days Per Request (Optional)"
+                type="number"
+                size="small"
+                value={policyForm.minApplicationDays}
+                onChange={(e) =>
+                  setPolicyForm({ ...policyForm, minApplicationDays: e.target.value })
+                }
+              />
+              <TextField
+                label="Effective From Date"
+                type="date"
+                size="small"
+                value={policyForm.effectiveFrom}
+                slotProps={{ inputLabel: { shrink: true } }}
+                onChange={(e) =>
+                  setPolicyForm({ ...policyForm, effectiveFrom: e.target.value })
+                }
+              />
+              <TextField
+                label="Policy Change Reason (Audit Log)"
+                size="small"
+                value={policyForm.changeReason}
+                onChange={(e) =>
+                  setPolicyForm({ ...policyForm, changeReason: e.target.value })
+                }
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={policyForm.isActive}
+                    onChange={(e) => setPolicyForm({ ...policyForm, isActive: e.target.checked })}
                   />
                 }
                 label="Policy Active"
@@ -724,8 +1379,125 @@ export default function LeaveManagementPage() {
           )}
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setEditingPolicy(null)}>Cancel</Button>
-          <Button variant="contained" onClick={() => void handleSavePolicy()}>Save</Button>
+          <Button onClick={() => setPolicyForm(null)} disabled={savingPolicy}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={savingPolicy || !policyForm?.displayName.trim()}
+            onClick={() => void handleSavePolicy()}
+          >
+            {savingPolicy ? 'Saving...' : policyForm?.isNew ? 'Create Policy' : 'Save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Edit New Joiner Monthly Limit Dialog */}
+      <Dialog
+        open={Boolean(editingNewJoinerRule)}
+        onClose={() => setEditingNewJoinerRule(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800 }}>New Joiner Leave Rule</DialogTitle>
+        <DialogContent>
+          {editingNewJoinerRule && (
+            <Stack spacing={2} sx={{ mt: 1 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={editingNewJoinerRule.enabled}
+                    onChange={(e) =>
+                      setEditingNewJoinerRule({
+                        ...editingNewJoinerRule,
+                        enabled: e.target.checked,
+                      })
+                    }
+                  />
+                }
+                label="Enable 6-Month New Joiner Check"
+              />
+              {editingNewJoinerRule.enabled && (
+                <>
+                  <TextField
+                    label="New Joiner Duration from DOJ (Months)"
+                    type="number"
+                    size="small"
+                    value={editingNewJoinerRule.months}
+                    helperText="Employees with DOJ within this period follow monthly accrual; older employees use the normal yearly system."
+                    onChange={(e) =>
+                      setEditingNewJoinerRule({
+                        ...editingNewJoinerRule,
+                        months: e.target.value,
+                      })
+                    }
+                  />
+                  <TextField
+                    label="Leaves Accrued per Month"
+                    type="number"
+                    size="small"
+                    value={editingNewJoinerRule.maxPerMonth}
+                    helperText="Monthly accrual rate during the new-joiner window (unused days roll forward)."
+                    onChange={(e) =>
+                      setEditingNewJoinerRule({
+                        ...editingNewJoinerRule,
+                        maxPerMonth: e.target.value,
+                      })
+                    }
+                  />
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={editingNewJoinerRule.joiningMonthEligible}
+                        onChange={(e) =>
+                          setEditingNewJoinerRule({
+                            ...editingNewJoinerRule,
+                            joiningMonthEligible: e.target.checked,
+                          })
+                        }
+                      />
+                    }
+                    label="Joining Month Eligible"
+                  />
+                </>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setEditingNewJoinerRule(null)} disabled={savingCompanyRule}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={savingCompanyRule}
+            onClick={() => void handleSaveNewJoinerRule()}
+          >
+            {savingCompanyRule ? 'Saving...' : 'Save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Delete Policy Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deletingPolicy)}
+        onClose={() => setDeletingPolicy(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800 }}>Delete Leave Policy</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            Are you sure you want to delete <strong>{deletingPolicy?.displayName}</strong> (
+            <code>{deletingPolicy?.leaveType}</code>)? Policies that already have leave requests
+            cannot be deleted and should be disabled instead.
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setDeletingPolicy(null)}>Cancel</Button>
+          <Button color="error" variant="contained" onClick={() => void handleConfirmDeletePolicy()}>
+            Delete
+          </Button>
         </DialogActions>
       </Dialog>
 

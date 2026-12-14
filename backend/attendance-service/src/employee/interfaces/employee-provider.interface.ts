@@ -12,7 +12,9 @@ export interface EmployeeContactInfo {
   email?: string;
   fullName?: string;
   departmentName?: string;
+  companyId?: string;
   employmentStatus?: string;
+  dateOfJoining?: string | null;
   roleName?: string;
   officeIds?: string[];
   managerId?: string | null;
@@ -52,6 +54,7 @@ export interface EmployeeSettlementSummary {
   id?: string;
   fullName?: string;
   email?: string;
+  companyId?: string;
   employmentStatus?: string;
   dateOfJoining?: string | null;
   deactivatedAt?: string | null;

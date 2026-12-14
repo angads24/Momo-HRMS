@@ -3,9 +3,12 @@ import { EmployeeModule } from '../employee/employee.module';
 import { CompOffController } from './controllers/comp-off.controller';
 import { LeaveController } from './controllers/leave.controller';
 import { LeaveSettlementController } from './controllers/leave-settlement.controller';
+import { LeaveMonthlyAccrualScheduler } from './jobs/leave-monthly-accrual.scheduler';
 import { LeaveStatusSyncScheduler } from './jobs/leave-status-sync.scheduler';
 import { LeaveYearEndScheduler } from './jobs/leave-year-end.scheduler';
 import { CompOffService } from './services/comp-off.service';
+import { LeaveCalculationEngineService } from './services/leave-calculation-engine.service';
+import { LeaveMonthlyAccrualService } from './services/leave-monthly-accrual.service';
 import { LeavePolicyService } from './services/leave-policy.service';
 import { LeaveService } from './services/leave.service';
 import { LeaveSettlementService } from './services/leave-settlement.service';
@@ -14,14 +17,24 @@ import { LeaveSettlementService } from './services/leave-settlement.service';
   imports: [EmployeeModule],
   controllers: [LeaveController, CompOffController, LeaveSettlementController],
   providers: [
+    LeaveCalculationEngineService,
     LeavePolicyService,
     CompOffService,
-    LeaveService,
     LeaveSettlementService,
+    LeaveMonthlyAccrualService,
+    LeaveService,
     LeaveStatusSyncScheduler,
     LeaveYearEndScheduler,
+    LeaveMonthlyAccrualScheduler,
   ],
-  exports: [LeavePolicyService, CompOffService, LeaveService, LeaveSettlementService],
+  exports: [
+    LeaveCalculationEngineService,
+    LeavePolicyService,
+    CompOffService,
+    LeaveSettlementService,
+    LeaveMonthlyAccrualService,
+    LeaveService,
+  ],
 })
 export class LeaveModule {}
 

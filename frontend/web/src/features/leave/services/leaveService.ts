@@ -1,8 +1,10 @@
 import { api } from '../../../api/client';
 import type {
   ApprovalStatus,
+  CompanyLeaveRules,
   CompOffGrantRequestItem,
   CompOffSummary,
+  CreateLeavePolicyPayload,
   EmployeeEncashmentRateItem,
   EncashmentPaymentStatus,
   LeaveBalanceItem,
@@ -50,14 +52,32 @@ export async function reviewLeaveRequest(id: string, payload: ReviewDecisionPayl
   return unwrap<LeaveRequestItem>(res.data);
 }
 
-export async function fetchLeaveBalances(employeeId: string, year?: number): Promise<{
+export async function fetchLeaveBalances(
+  employeeId: string,
+  year?: number,
+  companyId?: string,
+): Promise<{
   employeeId: string;
+  companyId?: string;
   year: number;
+  leaveYearLabel?: string;
+  classification?: string;
+  eligibilityDate?: string | null;
   balances: LeaveBalanceItem[];
   compOffSummary: CompOffSummary;
 }> {
-  const res = await api.get('/leaves/balances', { params: { employeeId, year } });
+  const res = await api.get('/leaves/balances', { params: { employeeId, year, companyId } });
   return unwrap(res.data);
+}
+
+export async function runMonthlyAccrual(companyId = 'DEFAULT') {
+  const res = await api.post('/leaves/accrual/run', {}, { params: { companyId } });
+  return unwrap(res.data);
+}
+
+export async function fetchPolicyAuditLogs(companyId = 'DEFAULT', leaveType?: string) {
+  const res = await api.get('/leaves/policies/audit-logs', { params: { companyId, leaveType } });
+  return unwrap(res.data) ?? [];
 }
 
 export async function adjustLeaveBalance(payload: {
@@ -75,12 +95,37 @@ export async function fetchLeavePolicies(includeInactive = true): Promise<LeaveP
   return unwrap<LeavePolicy[]>(res.data) ?? [];
 }
 
+export async function createLeavePolicy(payload: CreateLeavePolicyPayload): Promise<LeavePolicy> {
+  const res = await api.post('/leaves/policies', payload);
+  return unwrap<LeavePolicy>(res.data);
+}
+
 export async function updateLeavePolicy(
   leaveType: LeaveType,
-  payload: Partial<Omit<LeavePolicy, 'id' | 'leaveType'>>,
+  payload: Partial<Omit<LeavePolicy, 'id' | 'leaveType'>> & { changeReason?: string },
+  companyId = 'DEFAULT',
 ): Promise<LeavePolicy> {
-  const res = await api.patch(`/leaves/policies/${encodeURIComponent(leaveType)}`, payload);
+  const res = await api.patch(`/leaves/policies/${encodeURIComponent(leaveType)}`, payload, {
+    params: { companyId },
+  });
   return unwrap<LeavePolicy>(res.data);
+}
+
+export async function deleteLeavePolicy(leaveType: LeaveType): Promise<void> {
+  await api.delete(`/leaves/policies/${encodeURIComponent(leaveType)}`);
+}
+
+export async function fetchCompanyLeaveRules(companyId = 'DEFAULT'): Promise<CompanyLeaveRules> {
+  const res = await api.get('/leaves/company-rules', { params: { companyId } });
+  return unwrap<CompanyLeaveRules>(res.data);
+}
+
+export async function updateCompanyLeaveRules(
+  payload: Partial<Omit<CompanyLeaveRules, 'companyId'>>,
+  companyId = 'DEFAULT',
+): Promise<CompanyLeaveRules> {
+  const res = await api.patch('/leaves/company-rules', payload, { params: { companyId } });
+  return unwrap<CompanyLeaveRules>(res.data);
 }
 
 export async function fetchTeamLeaveCalendar(startDate: string, endDate: string): Promise<{

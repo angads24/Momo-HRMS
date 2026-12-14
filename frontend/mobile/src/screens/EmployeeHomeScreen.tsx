@@ -1936,7 +1936,7 @@ export default function EmployeeHomeScreen() {
                     On Approved Leave Today
                   </Text>
                   <Text style={{ fontSize: 12, color: '#4338CA', textAlign: 'center', marginTop: 4 }}>
-                    {todayApprovedLeave.leaveType.replace('_', '-')} Leave • Check-in is disabled for full-day approved leave.
+                    {todayApprovedLeave.leaveType.replace(/_/g, ' ')} Leave • Check-in is disabled for full-day approved leave.
                   </Text>
                 </View>
               ) : isWorking ? (

@@ -145,4 +145,10 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsString()
   profilePhotoUrl?: string;
+
+  @ApiPropertyOptional({ description: 'Company / organization identifier', example: 'DEFAULT' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  companyId?: string;
 }

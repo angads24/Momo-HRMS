@@ -57,6 +57,7 @@ model Employee {
   departmentId               String?                    @map("department_id")
   designationId              String?                    @map("designation_id")
   managerId                  String?                    @map("manager_id")
+  companyId                  String                     @default("DEFAULT") @map("company_id") @db.VarChar(64)
   employmentStatus           EmploymentStatus           @default(ACTIVE) @map("employment_status")
   dateOfJoining              DateTime                   @default(now()) @map("date_of_joining")
   createdAt                  DateTime                   @default(now()) @map("created_at")
@@ -70,6 +71,7 @@ model Employee {
   @@index([departmentId])
   @@index([designationId])
   @@index([managerId])
+  @@index([companyId])
   @@index([employmentStatus])
   @@map("employees")
 }

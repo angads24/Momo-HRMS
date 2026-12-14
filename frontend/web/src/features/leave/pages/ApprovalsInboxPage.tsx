@@ -209,7 +209,7 @@ export default function ApprovalsInboxPage() {
         employeeId: l.employeeId,
         employeeName: String(l.metadata?.employeeName || l.employeeId),
         employeeEmail: String(l.metadata?.employeeEmail || ''),
-        title: `${l.leaveType.replace('_', '-')} Leave • ${dayLabel}`,
+        title: `${l.leaveType.replace(/_/g, ' ')} Leave • ${dayLabel}`,
         subtitle: start === end ? `Date: ${start}` : `Dates: ${start} to ${end}`,
         reason: l.reason,
         status: l.status,

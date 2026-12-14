@@ -12,6 +12,8 @@ import { ApiTags } from '@nestjs/swagger';
 import { ApprovalStatus } from '@prisma/client';
 import { ApiMessage } from '../../common/decorators/api-message.decorator';
 import { CurrentEmployee } from '../../common/decorators/current-employee.decorator';
+import { ErrorCodes } from '../../common/constants/error-codes';
+import { AppException } from '../../common/exceptions/app.exception';
 import { EmployeeAuthContext } from '../../common/interfaces/employee-auth-context.interface';
 import { RequestCompOffDto } from '../dto/comp-off.dto';
 import { ReviewDecisionDto } from '../dto/leave.dto';
@@ -22,12 +24,45 @@ import { CompOffService } from '../services/comp-off.service';
 export class CompOffController {
   constructor(private readonly compOffService: CompOffService) {}
 
+  private hasElevatedAccess(auth: EmployeeAuthContext): boolean {
+    const roles = (auth?.roles ?? []).map((r) => String(r).toUpperCase());
+    return roles.some((r) =>
+      ['ADMIN', 'SUPER_ADMIN', 'HR', 'HR_ADMIN', 'MANAGER'].includes(r),
+    );
+  }
+
+  private async resolveTargetEmployee(
+    auth: EmployeeAuthContext,
+    requestedEmployeeId?: string,
+    forbiddenMessage = 'Employees can only view or request their own Comp-Off records',
+  ): Promise<string> {
+    if (typeof this.compOffService.resolveAuthorizedTargetEmployee === 'function') {
+      return this.compOffService.resolveAuthorizedTargetEmployee(
+        auth,
+        requestedEmployeeId,
+        forbiddenMessage,
+      );
+    }
+    if (!requestedEmployeeId || requestedEmployeeId === auth.employeeId) {
+      return auth.employeeId;
+    }
+    if (!this.hasElevatedAccess(auth)) {
+      throw new AppException(
+        ErrorCodes.FORBIDDEN,
+        forbiddenMessage,
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    return requestedEmployeeId;
+  }
+
   @Get('eligible')
   async getEligibleDates(
     @CurrentEmployee() auth: EmployeeAuthContext,
     @Query('employeeId') employeeId?: string,
   ) {
-    return this.compOffService.getEligibleDates(employeeId || auth.employeeId);
+    const targetEmp = await this.resolveTargetEmployee(auth, employeeId);
+    return this.compOffService.getEligibleDates(targetEmp);
   }
 
   @Get('my')
@@ -35,7 +70,8 @@ export class CompOffController {
     @CurrentEmployee() auth: EmployeeAuthContext,
     @Query('employeeId') employeeId?: string,
   ) {
-    return this.compOffService.getMyCompOffs(employeeId || auth.employeeId);
+    const targetEmp = await this.resolveTargetEmployee(auth, employeeId);
+    return this.compOffService.getMyCompOffs(targetEmp);
   }
 
   @Post('request')
@@ -45,7 +81,12 @@ export class CompOffController {
     @CurrentEmployee() auth: EmployeeAuthContext,
     @Body() dto: RequestCompOffDto,
   ) {
-    return this.compOffService.requestCompOff(auth.employeeId, dto);
+    const targetEmp = await this.resolveTargetEmployee(
+      auth,
+      dto.employeeId,
+      'Employees can only request Comp-Off for themselves',
+    );
+    return this.compOffService.requestCompOff(targetEmp, dto);
   }
 
   @Post(':id/review')

@@ -349,6 +349,7 @@ export class EmployeeService implements OnModuleInit {
           departmentId: resolvedDepartmentId ?? null,
           designationId: resolvedDesignationId ?? null,
           managerId: resolvedManagerId ?? null,
+          companyId: dto.companyId?.trim() ? dto.companyId.trim().toUpperCase() : 'DEFAULT',
           employmentStatus: dto.employmentStatus ?? EmploymentStatus.ACTIVE,
           dateOfJoining: dto.dateOfJoining ? new Date(dto.dateOfJoining) : new Date(),
         },
@@ -643,6 +644,12 @@ export class EmployeeService implements OnModuleInit {
           ? resolvedManagerId
           : undefined,
         employmentStatus: dto.employmentStatus !== undefined ? dto.employmentStatus : undefined,
+        companyId:
+          dto.companyId !== undefined
+            ? dto.companyId.trim()
+              ? dto.companyId.trim().toUpperCase()
+              : 'DEFAULT'
+            : undefined,
         dateOfJoining: dto.dateOfJoining ? new Date(dto.dateOfJoining) : undefined,
         userId: dto.userId !== undefined ? dto.userId : undefined,
       },
@@ -903,12 +910,12 @@ export class EmployeeService implements OnModuleInit {
   }
 
   /**
-   * Get single employee by ID or Code.
+   * Get single employee by ID, Employee Code, or linked User ID.
    */
   async getEmployeeById(idOrCode: string) {
     const employee = await this.prisma.employee.findFirst({
       where: {
-        OR: [{ id: idOrCode }, { employeeCode: idOrCode }],
+        OR: [{ id: idOrCode }, { employeeCode: idOrCode }, { userId: idOrCode }],
       },
       include: {
         department: true,
@@ -1588,6 +1595,7 @@ export class EmployeeService implements OnModuleInit {
       roleId: formatted.roleId,
       status: formatted.status,
       employmentStatus: formatted.employmentStatus,
+      companyId: formatted.companyId || 'DEFAULT',
       hasAccount: formatted.hasAccount,
       hasUserAccount: formatted.hasUserAccount,
       isHr: formatted.isHr,

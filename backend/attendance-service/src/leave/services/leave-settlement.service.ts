@@ -1,11 +1,14 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import {
+  AccrualFrequencyType,
   EncashmentFormulaType,
   EncashmentPaymentStatus,
   FinancialYearType,
+  LeaveEligibilityUnit,
   LeavePolicy,
+  LeaveRoundingMode,
   LeaveSettlementPolicyType,
-  LeaveType,
+  PartialMonthProrationMode,
   Prisma,
   YearEndRunStatus,
   YearEndTransactionType,
@@ -24,7 +27,7 @@ import {
   UpsertEmployeeEncashmentRateDto,
   UpsertLeaveYearConfigDto,
 } from '../dto/leave-settlement.dto';
-import { LeavePolicyService } from './leave-policy.service';
+import { LeavePolicyService, SYSTEM_LEAVE_TYPES } from './leave-policy.service';
 
 export interface LeavePeriodDetails {
   leaveYear: number;
@@ -66,6 +69,25 @@ export interface EnrichedLeaveYearConfig {
   encashmentSalaryDivisor: number | null;
   encashmentMultiplier: number | null;
   encashmentCurrency: string;
+  monthlyAccrualEnabled: boolean;
+  newJoinerProbationMonths: number;
+  newJoinerEligibilityUnit: LeaveEligibilityUnit;
+  newJoinerMaxPerMonth: number | null;
+  newJoinerAccrualFrequency: AccrualFrequencyType;
+  newJoinerJoiningMonthEligible: boolean;
+  newJoinerPartialMonthMode: PartialMonthProrationMode;
+  newJoinerCutoffDay: number;
+  newJoinerCreditDay: number;
+  newJoinerRoundingMode: LeaveRoundingMode;
+  oldEmployeeCreditMethod: AccrualFrequencyType;
+  oldEmployeeMonthlyAllocation: number | null;
+  oldEmployeeProrationMode: PartialMonthProrationMode;
+  oldEmployeeEffectiveDate: string | null;
+  compOffEnabled: boolean;
+  compOffMinHoursHalf: number;
+  compOffMinHoursFull: number;
+  compOffDefaultExpiryDays: number | null;
+  mixCompOffWithLeaveBalances: boolean;
   updatedByUserId: string | null;
   updatedByName: string | null;
   updatedAt: Date;
@@ -75,7 +97,7 @@ export interface SettlementPreviewItem {
   employeeId: string;
   employeeName: string;
   employmentStatus: string;
-  leaveType: LeaveType;
+  leaveType: string;
   leaveTypeDisplayName: string;
   openingAllocatedDays: number;
   usedDays: number;
@@ -444,6 +466,27 @@ export class LeaveSettlementService {
       encashmentSalaryDivisor: row.encashmentSalaryDivisor ?? null,
       encashmentMultiplier: row.encashmentMultiplier ?? 1,
       encashmentCurrency: row.encashmentCurrency || 'INR',
+      monthlyAccrualEnabled: row.monthlyAccrualEnabled ?? true,
+      newJoinerProbationMonths: row.newJoinerProbationMonths ?? 6,
+      newJoinerEligibilityUnit: row.newJoinerEligibilityUnit ?? LeaveEligibilityUnit.MONTHS,
+      newJoinerMaxPerMonth: row.newJoinerMaxPerMonth ?? null,
+      newJoinerAccrualFrequency: row.newJoinerAccrualFrequency ?? AccrualFrequencyType.MONTHLY,
+      newJoinerJoiningMonthEligible: row.newJoinerJoiningMonthEligible ?? true,
+      newJoinerPartialMonthMode: row.newJoinerPartialMonthMode ?? PartialMonthProrationMode.CUTOFF_DAY,
+      newJoinerCutoffDay: row.newJoinerCutoffDay ?? 15,
+      newJoinerCreditDay: row.newJoinerCreditDay ?? 1,
+      newJoinerRoundingMode: row.newJoinerRoundingMode ?? LeaveRoundingMode.HALF_DAY,
+      oldEmployeeCreditMethod: row.oldEmployeeCreditMethod ?? AccrualFrequencyType.YEARLY,
+      oldEmployeeMonthlyAllocation: row.oldEmployeeMonthlyAllocation ?? null,
+      oldEmployeeProrationMode: row.oldEmployeeProrationMode ?? PartialMonthProrationMode.CUTOFF_DAY,
+      oldEmployeeEffectiveDate: row.oldEmployeeEffectiveDate
+        ? this.formatDateUtc(row.oldEmployeeEffectiveDate)
+        : null,
+      compOffEnabled: row.compOffEnabled ?? true,
+      compOffMinHoursHalf: row.compOffMinHoursHalf ?? 4,
+      compOffMinHoursFull: row.compOffMinHoursFull ?? 8,
+      compOffDefaultExpiryDays: row.compOffDefaultExpiryDays ?? 90,
+      mixCompOffWithLeaveBalances: row.mixCompOffWithLeaveBalances ?? false,
       updatedByUserId: row.updatedByUserId ?? null,
       updatedByName: row.updatedByName ?? null,
       updatedAt: row.updatedAt,
@@ -478,6 +521,9 @@ export class LeaveSettlementService {
         settlementPolicy: LeaveSettlementPolicyType.RESET_LAPSE,
         encashmentMultiplier: 1,
         encashmentCurrency: 'INR',
+        monthlyAccrualEnabled: true,
+        newJoinerProbationMonths: 6,
+        newJoinerMaxPerMonth: 1,
       },
     });
   }
@@ -513,6 +559,144 @@ export class LeaveSettlementService {
       );
     }
     return this.enrichConfig(row, now);
+  }
+
+  async getCompanyLeaveRules(companyId = 'DEFAULT') {
+    const cfg = await this.getCompanyConfig(companyId);
+    return {
+      companyId: cfg.companyId,
+      monthlyAccrualEnabled: cfg.monthlyAccrualEnabled,
+      newJoinerProbationMonths: cfg.newJoinerProbationMonths,
+      newJoinerEligibilityUnit: cfg.newJoinerEligibilityUnit,
+      newJoinerMaxPerMonth: cfg.newJoinerMaxPerMonth,
+      newJoinerAccrualFrequency: cfg.newJoinerAccrualFrequency,
+      newJoinerJoiningMonthEligible: cfg.newJoinerJoiningMonthEligible,
+      newJoinerPartialMonthMode: cfg.newJoinerPartialMonthMode,
+      newJoinerCutoffDay: cfg.newJoinerCutoffDay,
+      newJoinerCreditDay: cfg.newJoinerCreditDay,
+      newJoinerRoundingMode: cfg.newJoinerRoundingMode,
+      oldEmployeeCreditMethod: cfg.oldEmployeeCreditMethod,
+      oldEmployeeMonthlyAllocation: cfg.oldEmployeeMonthlyAllocation,
+      oldEmployeeProrationMode: cfg.oldEmployeeProrationMode,
+      oldEmployeeEffectiveDate: cfg.oldEmployeeEffectiveDate,
+      compOffEnabled: cfg.compOffEnabled,
+      compOffMinHoursHalf: cfg.compOffMinHoursHalf,
+      compOffMinHoursFull: cfg.compOffMinHoursFull,
+      compOffDefaultExpiryDays: cfg.compOffDefaultExpiryDays,
+      mixCompOffWithLeaveBalances: cfg.mixCompOffWithLeaveBalances,
+    };
+  }
+
+  async updateCompanyLeaveRules(
+    dto: {
+      monthlyAccrualEnabled?: boolean;
+      newJoinerProbationMonths?: number;
+      newJoinerEligibilityUnit?: LeaveEligibilityUnit;
+      newJoinerMaxPerMonth?: number | null;
+      newJoinerAccrualFrequency?: AccrualFrequencyType;
+      newJoinerJoiningMonthEligible?: boolean;
+      newJoinerPartialMonthMode?: PartialMonthProrationMode;
+      newJoinerCutoffDay?: number;
+      newJoinerCreditDay?: number;
+      newJoinerRoundingMode?: LeaveRoundingMode;
+      oldEmployeeCreditMethod?: AccrualFrequencyType;
+      oldEmployeeMonthlyAllocation?: number | null;
+      oldEmployeeProrationMode?: PartialMonthProrationMode;
+      oldEmployeeEffectiveDate?: string | null;
+      compOffEnabled?: boolean;
+      compOffMinHoursHalf?: number;
+      compOffMinHoursFull?: number;
+      compOffDefaultExpiryDays?: number | null;
+      mixCompOffWithLeaveBalances?: boolean;
+    },
+    actor?: { userId?: string; name?: string },
+    companyId = 'DEFAULT',
+  ) {
+    const existing = await this.getCompanyConfig(companyId);
+    if (dto.newJoinerCutoffDay !== undefined && (dto.newJoinerCutoffDay < 1 || dto.newJoinerCutoffDay > 31)) {
+      throw new AppException(ErrorCodes.VALIDATION_FAILED, 'Cutoff day must be between 1 and 31', HttpStatus.BAD_REQUEST);
+    }
+    if (dto.newJoinerCreditDay !== undefined && (dto.newJoinerCreditDay < 1 || dto.newJoinerCreditDay > 31)) {
+      throw new AppException(ErrorCodes.VALIDATION_FAILED, 'Credit day must be between 1 and 31', HttpStatus.BAD_REQUEST);
+    }
+    const minH = dto.compOffMinHoursHalf ?? existing.compOffMinHoursHalf;
+    const minF = dto.compOffMinHoursFull ?? existing.compOffMinHoursFull;
+    if (minF < minH) {
+      throw new AppException(
+        ErrorCodes.VALIDATION_FAILED,
+        'Comp-Off full day hours must be >= half day hours',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const updated = await this.prisma.leaveYearConfig.update({
+      where: { companyId: existing.companyId },
+      data: {
+        ...(dto.monthlyAccrualEnabled !== undefined
+          ? { monthlyAccrualEnabled: dto.monthlyAccrualEnabled }
+          : {}),
+        ...(dto.newJoinerProbationMonths !== undefined
+          ? { newJoinerProbationMonths: dto.newJoinerProbationMonths }
+          : {}),
+        ...(dto.newJoinerEligibilityUnit !== undefined
+          ? { newJoinerEligibilityUnit: dto.newJoinerEligibilityUnit }
+          : {}),
+        ...(dto.newJoinerMaxPerMonth !== undefined
+          ? { newJoinerMaxPerMonth: dto.newJoinerMaxPerMonth }
+          : {}),
+        ...(dto.newJoinerAccrualFrequency !== undefined
+          ? { newJoinerAccrualFrequency: dto.newJoinerAccrualFrequency }
+          : {}),
+        ...(dto.newJoinerJoiningMonthEligible !== undefined
+          ? { newJoinerJoiningMonthEligible: dto.newJoinerJoiningMonthEligible }
+          : {}),
+        ...(dto.newJoinerPartialMonthMode !== undefined
+          ? { newJoinerPartialMonthMode: dto.newJoinerPartialMonthMode }
+          : {}),
+        ...(dto.newJoinerCutoffDay !== undefined
+          ? { newJoinerCutoffDay: dto.newJoinerCutoffDay }
+          : {}),
+        ...(dto.newJoinerCreditDay !== undefined
+          ? { newJoinerCreditDay: dto.newJoinerCreditDay }
+          : {}),
+        ...(dto.newJoinerRoundingMode !== undefined
+          ? { newJoinerRoundingMode: dto.newJoinerRoundingMode }
+          : {}),
+        ...(dto.oldEmployeeCreditMethod !== undefined
+          ? { oldEmployeeCreditMethod: dto.oldEmployeeCreditMethod }
+          : {}),
+        ...(dto.oldEmployeeMonthlyAllocation !== undefined
+          ? { oldEmployeeMonthlyAllocation: dto.oldEmployeeMonthlyAllocation }
+          : {}),
+        ...(dto.oldEmployeeProrationMode !== undefined
+          ? { oldEmployeeProrationMode: dto.oldEmployeeProrationMode }
+          : {}),
+        ...(dto.oldEmployeeEffectiveDate !== undefined
+          ? {
+              oldEmployeeEffectiveDate: dto.oldEmployeeEffectiveDate
+                ? this.parseDateUtc(dto.oldEmployeeEffectiveDate)
+                : null,
+            }
+          : {}),
+        ...(dto.compOffEnabled !== undefined ? { compOffEnabled: dto.compOffEnabled } : {}),
+        ...(dto.compOffMinHoursHalf !== undefined
+          ? { compOffMinHoursHalf: dto.compOffMinHoursHalf }
+          : {}),
+        ...(dto.compOffMinHoursFull !== undefined
+          ? { compOffMinHoursFull: dto.compOffMinHoursFull }
+          : {}),
+        ...(dto.compOffDefaultExpiryDays !== undefined
+          ? { compOffDefaultExpiryDays: dto.compOffDefaultExpiryDays }
+          : {}),
+        ...(dto.mixCompOffWithLeaveBalances !== undefined
+          ? { mixCompOffWithLeaveBalances: dto.mixCompOffWithLeaveBalances }
+          : {}),
+        ...(actor?.userId ? { updatedByUserId: actor.userId } : {}),
+        ...(actor?.name ? { updatedByName: actor.name } : {}),
+      },
+    });
+    const enriched = this.enrichConfig(updated);
+    return this.getCompanyLeaveRules(enriched.companyId);
   }
 
   /**
@@ -994,13 +1178,19 @@ export class LeaveSettlementService {
     if (!policy.isActive) {
       return { eligible: false, reason: 'Leave type policy is inactive' };
     }
-    if (policy.leaveType === LeaveType.UNPAID) {
+    if (policy.leaveType === SYSTEM_LEAVE_TYPES.UNPAID) {
       return { eligible: false, reason: 'Unpaid leave (LOP) has no carry-forward or encashment balance' };
     }
-    if (policy.leaveType === LeaveType.COMP_OFF) {
+    if (policy.leaveType === SYSTEM_LEAVE_TYPES.COMP_OFF) {
       return {
         eligible: false,
         reason: 'Comp-Off credits are governed by the Comp-Off credit wallet and expiry rules',
+      };
+    }
+    if (policy.annualQuotaDays === null) {
+      return {
+        eligible: false,
+        reason: `${policy.displayName} has unlimited quota and is excluded from year-end settlement`,
       };
     }
 
@@ -1114,7 +1304,7 @@ export class LeaveSettlementService {
     };
   }> {
     const config = await this.getCompanyConfig(companyId, now);
-    const policies = await this.policyService.getPolicies(true);
+    const policies = await this.policyService.getPolicies(true, config.companyId);
     const { employees, balanceMap, rateMap } = await this.gatherSettlementEmployeesAndBalances(
       config.companyId,
       config.currentLeaveYear,
@@ -1133,17 +1323,40 @@ export class LeaveSettlementService {
       const isTerminated = emp.employmentStatus === 'TERMINATED';
 
       for (const policy of policies) {
-        if (policy.leaveType === LeaveType.UNPAID || policy.leaveType === LeaveType.COMP_OFF) {
+        if (policy.leaveType === SYSTEM_LEAVE_TYPES.UNPAID || policy.leaveType === SYSTEM_LEAVE_TYPES.COMP_OFF) {
           continue;
         }
         const bal = balanceMap.get(`${emp.employeeId}:${policy.leaveType}`);
         const openingAllocatedDays =
-          bal !== undefined ? bal.allocatedDays : policy.annualQuotaDays ?? 0;
+          bal !== undefined
+            ? bal.allocatedDays
+            : policy.annualQuotaDays !== null
+            ? this.policyService.calculateMonthlyAccrualSnapshot({
+                periodStartDate: config.leaveYearStartDate,
+                periodEndDate: config.leaveYearEndDate,
+                asOfDate: config.leaveYearEndDate,
+                dateOfJoining: emp.dateOfJoining,
+                annualQuotaDays: policy.annualQuotaDays,
+                monthlyAccrualEnabled: config.monthlyAccrualEnabled ?? true,
+              }).proratedYearQuota
+            : 0;
         const usedDays = bal?.usedDays ?? 0;
         const pendingDays = bal?.pendingDays ?? 0;
+        const adjustmentDays = bal?.adjustmentDays ?? 0;
+        const reversedDays = bal?.reversedDays ?? 0;
+        const expiredDays = bal?.expiredDays ?? 0;
         const remainingDays = Math.max(
           0,
-          Number((openingAllocatedDays - usedDays - pendingDays).toFixed(2)),
+          Number(
+            (
+              openingAllocatedDays +
+              adjustmentDays +
+              reversedDays -
+              usedDays -
+              expiredDays -
+              pendingDays
+            ).toFixed(2),
+          ),
         );
         const freshNextQuota = !isTerminated && !joinedAfterPeriod ? (policy.annualQuotaDays ?? 0) : 0;
 
@@ -1358,7 +1571,7 @@ export class LeaveSettlementService {
       );
     }
 
-    const policies = await this.policyService.getPolicies(true);
+    const policies = await this.policyService.getPolicies(true, config.companyId);
     const { employees, balanceMap, rateMap } = await this.gatherSettlementEmployeesAndBalances(
       config.companyId,
       config.currentLeaveYear,
@@ -1401,7 +1614,7 @@ export class LeaveSettlementService {
       const isTerminated = emp.employmentStatus === 'TERMINATED';
 
       for (const policy of policies) {
-        if (policy.leaveType === LeaveType.UNPAID || policy.leaveType === LeaveType.COMP_OFF) {
+        if (policy.leaveType === SYSTEM_LEAVE_TYPES.UNPAID || policy.leaveType === SYSTEM_LEAVE_TYPES.COMP_OFF) {
           continue;
         }
 
@@ -1425,12 +1638,35 @@ export class LeaveSettlementService {
 
             const bal = balanceMap.get(`${emp.employeeId}:${policy.leaveType}`);
             const openingAllocatedDays =
-              bal !== undefined ? bal.allocatedDays : policy.annualQuotaDays ?? 0;
+              bal !== undefined
+                ? bal.allocatedDays
+                : policy.annualQuotaDays !== null
+                ? this.policyService.calculateMonthlyAccrualSnapshot({
+                    periodStartDate: config.leaveYearStartDate,
+                    periodEndDate: config.leaveYearEndDate,
+                    asOfDate: config.leaveYearEndDate,
+                    dateOfJoining: emp.dateOfJoining,
+                    annualQuotaDays: policy.annualQuotaDays,
+                    monthlyAccrualEnabled: config.monthlyAccrualEnabled ?? true,
+                  }).proratedYearQuota
+                : 0;
             const usedDays = bal?.usedDays ?? 0;
             const pendingDays = bal?.pendingDays ?? 0;
+            const adjustmentDays = bal?.adjustmentDays ?? 0;
+            const reversedDays = bal?.reversedDays ?? 0;
+            const expiredDays = bal?.expiredDays ?? 0;
             const remainingDays = Math.max(
               0,
-              Number((openingAllocatedDays - usedDays - pendingDays).toFixed(2)),
+              Number(
+                (
+                  openingAllocatedDays +
+                  adjustmentDays +
+                  reversedDays -
+                  usedDays -
+                  expiredDays -
+                  pendingDays
+                ).toFixed(2),
+              ),
             );
             const freshNextQuota = !isTerminated && !joinedAfterPeriod ? (policy.annualQuotaDays ?? 0) : 0;
 
@@ -1469,7 +1705,8 @@ export class LeaveSettlementService {
             if (!bal && !isTerminated) {
               await tx.leaveBalance.upsert({
                 where: {
-                  employeeId_year_leaveType: {
+                  companyId_employeeId_year_leaveType: {
+                    companyId: config.companyId,
                     employeeId: emp.employeeId,
                     year: config.currentLeaveYear,
                     leaveType: policy.leaveType,
@@ -1480,6 +1717,7 @@ export class LeaveSettlementService {
                   companyId: config.companyId,
                   employeeId: emp.employeeId,
                   year: config.currentLeaveYear,
+                  leaveYearKey: targetLeaveYearKey,
                   leaveType: policy.leaveType,
                   allocatedDays: openingAllocatedDays,
                   newlyAllocatedDays: openingAllocatedDays,
@@ -1816,13 +2054,18 @@ export class LeaveSettlementService {
     companyId: string,
     employeeId: string,
     nextYear: number,
-    leaveType: LeaveType,
+    leaveType: string,
     freshQuota: number,
     carriedForwardDays: number,
   ) {
     const existing = await tx.leaveBalance.findUnique({
       where: {
-        employeeId_year_leaveType: { employeeId, year: nextYear, leaveType },
+        companyId_employeeId_year_leaveType: {
+          companyId,
+          employeeId,
+          year: nextYear,
+          leaveType,
+        },
       },
     });
 
@@ -1871,7 +2114,7 @@ export class LeaveSettlementService {
       nextLeaveYear: number;
       employeeId: string;
       employeeName: string;
-      leaveType: LeaveType;
+      leaveType: string;
       policyApplied: LeaveSettlementPolicyType;
       transactionType: YearEndTransactionType;
       openingAllocatedDays: number;

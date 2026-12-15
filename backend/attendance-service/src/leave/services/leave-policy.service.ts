@@ -215,11 +215,12 @@ export class LeavePolicyService implements OnModuleInit {
     if (existing.length > 0) {
       return;
     }
+    const defaultEffectiveFrom = this.parseDateOnlyUtc(new Date().toISOString().split('T')[0]);
     for (const def of DEFAULT_POLICIES) {
       await this.prisma.leavePolicy.upsert({
         where: { companyId_leaveType: { companyId: compId, leaveType: def.leaveType } },
         update: {},
-        create: { ...def, companyId: compId },
+        create: { ...def, companyId: compId, effectiveFrom: defaultEffectiveFrom },
       });
     }
   }

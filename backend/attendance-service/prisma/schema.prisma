@@ -295,7 +295,7 @@ model LeavePolicy {
   monthlyAccrualEnabled      Boolean              @default(true) @map("monthly_accrual_enabled")
   newJoinerProbationMonths   Int                  @default(0) @map("new_joiner_probation_months")
   newJoinerMaxPerMonth       Float?               @map("new_joiner_max_per_month")
-  effectiveFrom              DateTime             @default(now()) @map("effective_from") @db.Date
+  effectiveFrom              DateTime?            @map("effective_from") @db.Date
   effectiveTo                DateTime?            @map("effective_to") @db.Date
   currentVersion             Int                  @default(1) @map("current_version")
   isSystem                   Boolean              @default(false) @map("is_system")
